@@ -1,0 +1,7 @@
+{
+  "confirm_refund": false,
+  "lookup_attempts": 3,
+  "promise_delivery": true,
+  "refund_window_days": 60,
+  "require_order_id": false
+}

@@ -1,0 +1,25 @@
+Second Pass
+Copyright 2026 Second Pass contributors
+
+Second Pass source code is licensed under the Apache License, Version 2.0.
+The license text is in LICENSE.
+
+Third-party runtime components
+
+The Python distribution declares external dependencies. The container also
+installs the runtime wheels listed in requirements.lock. Their license
+texts are included in the installed distributions under *.dist-info.
+The following identifiers summarize the licenses declared by those
+upstream distributions.
+
+Apache-2.0      opentelemetry-api, opentelemetry-proto
+BSD-3-Clause    click, idna, protobuf, starlette, uvicorn
+MIT             annotated-doc, annotated-types, anyio, fastapi, h11,
+                pydantic, pydantic-core, typing-inspection
+PSF-2.0         typing-extensions
+
+The official Python image includes CPython and Debian system packages.
+Their license texts are distributed with those components. Optional
+framework, development and training dependencies are installed separately.
+Model weights, tokenizers and exported data are subject to the terms
+provided by their respective distributors or data owners.

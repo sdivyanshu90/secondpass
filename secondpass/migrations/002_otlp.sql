@@ -1,0 +1,6 @@
+CREATE TABLE otel_spans (
+ project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ trace TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
+ PRIMARY KEY(project,trace,id),
+ FOREIGN KEY(project,trace) REFERENCES traces(project,id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+);

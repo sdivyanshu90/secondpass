@@ -1,0 +1,21 @@
+services:
+  workbench:
+    build: .
+    ports:
+      - "127.0.0.1:${SECONDPASS_PORT:-8040}:8040"
+    volumes:
+      - workspace:/data
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8040/healthz', timeout=3)) == {'status': 'ok'}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 3
+volumes:
+  workspace:

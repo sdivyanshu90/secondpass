@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Second Pass · Workbench</title>
+    <link rel="stylesheet" href="/console.css" />
+    <script type="module" src="/console.js"></script>
+  </head>
+  <body>
+    <main id="connect" class="connect">
+      <div class="access">
+        <div class="wordmark">
+          <i class="mark" aria-hidden="true"></i>Second Pass
+        </div>
+        <h1>Open your workspace</h1>
+        <p>Use the review key printed when you created your project.</p>
+        <form id="login">
+          <label
+            >Project review key<input
+              name="key"
+              type="password"
+              placeholder="sp_…"
+              autocomplete="off"
+              required
+          /></label>
+          <button type="submit">Connect</button>
+        </form>
+        <p role="alert" id="login-error"></p>
+      </div>
+    </main>
+    <div id="shell" hidden>
+      <a class="skip" id="skip" href="#content">Skip to content</a>
+      <aside>
+        <div class="wordmark">
+          <i class="mark" aria-hidden="true"></i>Second Pass
+        </div>
+        <div class="project">
+          <span class="project-icon" aria-hidden="true">▦</span
+          ><strong id="project-name"></strong>
+        </div>
+        <nav id="navigation" aria-label="Workspace"></nav>
+        <div class="sidebar-bottom">
+          <button type="button" class="subtle" id="theme">Switch theme</button>
+          <button type="button" class="subtle" id="logout">Disconnect</button>
+        </div>
+      </aside>
+      <main id="content" tabindex="-1">
+        <header>
+          <span>Workspace</span><span class="slash" aria-hidden="true">/</span
+          ><strong id="crumb">Overview</strong>
+        </header>
+        <div id="view"></div>
+      </main>
+    </div>
+    <dialog
+      id="confirmation"
+      aria-labelledby="dialog-title"
+      aria-describedby="dialog-message"
+    >
+      <form method="dialog">
+        <h2 id="dialog-title"></h2>
+        <p id="dialog-message"></p>
+        <div class="actions">
+          <button value="cancel" class="secondary" autofocus>Cancel</button>
+          <button value="confirm">Confirm</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

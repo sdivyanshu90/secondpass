@@ -1,0 +1,99 @@
+name: Verify workbench
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements-dev.txt -e .
+      - run: python -m pip check
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest -q -ra
+      - name: Run the LangGraph and OpenAI Agents SDK integrations
+        if: matrix.python == '3.14'
+        run: |
+          python -m venv "$RUNNER_TEMP/frameworks"
+          framework_python="$RUNNER_TEMP/frameworks/bin/python"
+          "$framework_python" -m pip install -r examples/frameworks/requirements.txt
+          "$framework_python" -m pip check
+          SECONDPASS_FRAMEWORK_PYTHON="$framework_python" python -m pytest -q -ra tests/test_frameworks.py
+
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: secondpass-ci
+      SECONDPASS_PORT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Build and verify the complete source bundle
+        run: |
+          python scripts/package_release.py --output-dir "$RUNNER_TEMP/release"
+          python scripts/package_release.py --output-dir "$RUNNER_TEMP/rebuilt"
+          cmp "$RUNNER_TEMP"/release/*.tar.gz "$RUNNER_TEMP"/rebuilt/*.tar.gz
+          cd "$RUNNER_TEMP/release"
+          sha256sum --strict -c *.sha256
+          mkdir "$RUNNER_TEMP/source"
+          tar -xzf ./*.tar.gz --strip-components=1 -C "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          sha256sum --quiet --strict -c MANIFEST.sha256
+      - name: Install the wheel from the extracted source
+        run: |
+          cd "$RUNNER_TEMP/source"
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/release" .
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          bin="$RUNNER_TEMP/wheel-env/bin"
+          "$bin/python" -m pip install -c requirements.lock "$RUNNER_TEMP"/release/*.whl
+          cd "$RUNNER_TEMP"
+          "$bin/python" -m pip check
+          "$bin/secondpass" --db wheel.db migrate
+          "$bin/python" -I - <<'PY'
+          import hashlib
+          import os
+          from importlib.metadata import distribution
+          from importlib.resources import files
+          from pathlib import Path
+
+          package = files("secondpass")
+          manifest = Path(os.environ["RUNNER_TEMP"], "source", "MANIFEST.sha256")
+          for line in manifest.read_text().splitlines():
+              expected, name = line.split("  ", 1)
+              if name.startswith("secondpass/"):
+                  installed = package.joinpath(name.removeprefix("secondpass/"))
+                  assert hashlib.sha256(installed.read_bytes()).hexdigest() == expected, name
+          notices = {item.name for item in distribution("secondpass").files if "licenses" in item.parts}
+          assert {"NOTICE", "LICENSE"} <= notices, notices
+          PY
+      - name: Exercise Compose health and volume persistence
+        run: |
+          cd "$RUNNER_TEMP/source"
+          docker compose up --build --wait --wait-timeout 120
+          address=$(docker compose port workbench 8040)
+          curl --silent --show-error --fail "http://$address/healthz" | python -c 'import json,sys; assert json.load(sys.stdin) == {"status":"ok"}'
+          docker compose exec -T workbench secondpass init --name persistence-check > /dev/null
+          docker compose down
+          docker compose up --no-build --wait --wait-timeout 90
+          docker compose exec -T workbench secondpass projects | grep -E '^[0-9a-f]{32} persistence-check$'
+      - name: Remove the CI fixture volume
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/source/docker-compose.yml" ]; then
+            docker compose -f "$RUNNER_TEMP/source/docker-compose.yml" down --volumes
+          fi

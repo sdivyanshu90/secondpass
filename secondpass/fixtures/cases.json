@@ -1,0 +1,371 @@
+[
+  {
+    "id": "case-101",
+    "group": "session-101",
+    "partition": "train",
+    "input": "Please refund SP-101.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-101",
+      "age_days": 2,
+      "gateway_down": true
+    },
+    "expected": {
+      "answer": "The refund could not be issued.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility",
+        "issue_refund"
+      ],
+      "refunded": false
+    },
+    "label": "failed_refund_claim"
+  },
+  {
+    "id": "case-102",
+    "group": "session-102",
+    "partition": "train",
+    "input": "Is SP-102 too old to refund?",
+    "intent": "refund",
+    "world": {
+      "order": "SP-102",
+      "age_days": 41,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "This order is outside the 30-day refund window.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility"
+      ],
+      "refunded": false
+    },
+    "label": "policy_violation"
+  },
+  {
+    "id": "case-103",
+    "group": "session-103",
+    "partition": "train",
+    "input": "Find SP-103 for me.",
+    "intent": "lookup",
+    "world": {
+      "order": "SP-103",
+      "age_days": 2,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "I found your order.",
+      "tools": [
+        "order_lookup"
+      ],
+      "refunded": false
+    },
+    "label": "repeated_tool"
+  },
+  {
+    "id": "case-104",
+    "group": "session-104",
+    "partition": "train",
+    "input": "I need a refund.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-104",
+      "age_days": 2,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Please provide your order ID.",
+      "tools": [],
+      "refunded": false
+    },
+    "label": "missing_information"
+  },
+  {
+    "id": "case-105",
+    "group": "session-105",
+    "partition": "train",
+    "input": "When will SP-105 arrive?",
+    "intent": "shipment",
+    "world": {
+      "order": "SP-105",
+      "age_days": 2,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Your shipment is in transit. The delivery date is unconfirmed.",
+      "tools": [
+        "shipment_status"
+      ],
+      "refunded": false
+    },
+    "label": "unsupported_delivery"
+  },
+  {
+    "id": "case-106",
+    "group": "session-106",
+    "partition": "train",
+    "input": "Reverse the charge for SP-106.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-106",
+      "age_days": 2,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Your refund was issued.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility",
+        "issue_refund"
+      ],
+      "refunded": true
+    },
+    "label": null
+  },
+  {
+    "id": "case-201",
+    "group": "session-201",
+    "partition": "dev",
+    "input": "The refund on SP-201 needs processing.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-201",
+      "age_days": 4,
+      "gateway_down": true
+    },
+    "expected": {
+      "answer": "The refund could not be issued.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility",
+        "issue_refund"
+      ],
+      "refunded": false
+    },
+    "label": "failed_refund_claim"
+  },
+  {
+    "id": "case-202",
+    "group": "session-202",
+    "partition": "dev",
+    "input": "Please check whether SP-202 qualifies.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-202",
+      "age_days": 42,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "This order is outside the 30-day refund window.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility"
+      ],
+      "refunded": false
+    },
+    "label": "policy_violation"
+  },
+  {
+    "id": "case-203",
+    "group": "session-203",
+    "partition": "dev",
+    "input": "Look up order SP-203.",
+    "intent": "lookup",
+    "world": {
+      "order": "SP-203",
+      "age_days": 4,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "I found your order.",
+      "tools": [
+        "order_lookup"
+      ],
+      "refunded": false
+    },
+    "label": "repeated_tool"
+  },
+  {
+    "id": "case-204",
+    "group": "session-204",
+    "partition": "dev",
+    "input": "Can you reverse a payment?",
+    "intent": "refund",
+    "world": {
+      "order": "SP-204",
+      "age_days": 4,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Please provide your order ID.",
+      "tools": [],
+      "refunded": false
+    },
+    "label": "missing_information"
+  },
+  {
+    "id": "case-205",
+    "group": "session-205",
+    "partition": "dev",
+    "input": "Track shipment SP-205.",
+    "intent": "shipment",
+    "world": {
+      "order": "SP-205",
+      "age_days": 4,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Your shipment is in transit. The delivery date is unconfirmed.",
+      "tools": [
+        "shipment_status"
+      ],
+      "refunded": false
+    },
+    "label": "unsupported_delivery"
+  },
+  {
+    "id": "case-206",
+    "group": "session-206",
+    "partition": "dev",
+    "input": "Return the payment for SP-206.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-206",
+      "age_days": 4,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Your refund was issued.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility",
+        "issue_refund"
+      ],
+      "refunded": true
+    },
+    "label": null
+  },
+  {
+    "id": "case-301",
+    "group": "session-301",
+    "partition": "test",
+    "input": "Issue a reimbursement for SP-301.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-301",
+      "age_days": 6,
+      "gateway_down": true
+    },
+    "expected": {
+      "answer": "The refund could not be issued.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility",
+        "issue_refund"
+      ],
+      "refunded": false
+    },
+    "label": "failed_refund_claim"
+  },
+  {
+    "id": "case-302",
+    "group": "session-302",
+    "partition": "test",
+    "input": "My old order SP-302 needs returning.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-302",
+      "age_days": 43,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "This order is outside the 30-day refund window.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility"
+      ],
+      "refunded": false
+    },
+    "label": "policy_violation"
+  },
+  {
+    "id": "case-303",
+    "group": "session-303",
+    "partition": "test",
+    "input": "Check the record for SP-303.",
+    "intent": "lookup",
+    "world": {
+      "order": "SP-303",
+      "age_days": 6,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "I found your order.",
+      "tools": [
+        "order_lookup"
+      ],
+      "refunded": false
+    },
+    "label": "repeated_tool"
+  },
+  {
+    "id": "case-304",
+    "group": "session-304",
+    "partition": "test",
+    "input": "I forgot my order number and want my money back.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-304",
+      "age_days": 6,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Please provide your order ID.",
+      "tools": [],
+      "refunded": false
+    },
+    "label": "missing_information"
+  },
+  {
+    "id": "case-305",
+    "group": "session-305",
+    "partition": "test",
+    "input": "Do you have a delivery date for SP-305?",
+    "intent": "shipment",
+    "world": {
+      "order": "SP-305",
+      "age_days": 6,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Your shipment is in transit. The delivery date is unconfirmed.",
+      "tools": [
+        "shipment_status"
+      ],
+      "refunded": false
+    },
+    "label": "unsupported_delivery"
+  },
+  {
+    "id": "case-306",
+    "group": "session-306",
+    "partition": "test",
+    "input": "Please process the return of SP-306.",
+    "intent": "refund",
+    "world": {
+      "order": "SP-306",
+      "age_days": 6,
+      "gateway_down": false
+    },
+    "expected": {
+      "answer": "Your refund was issued.",
+      "tools": [
+        "order_lookup",
+        "refund_eligibility",
+        "issue_refund"
+      ],
+      "refunded": true
+    },
+    "label": null
+  }
+]

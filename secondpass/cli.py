@@ -1,0 +1,150 @@
+import argparse
+import json
+from pathlib import Path
+
+from .db import audit, connection, create_project, database, issue_key, migrate
+from .evaluation import snapshot
+from .schema import Trace
+from .store import save
+from .support import baseline, cases, run, score
+
+
+def seed(db, project):
+    rows = cases()
+    version = snapshot(db, project, rows)
+    # Production-style sample sessions are separate from the evaluator's dev and test cases.
+    for i in range(3):
+        for case in (r for r in rows if r["partition"] == "train"):
+            t = run(case, baseline())
+            t["id"] += f"-run{i + 1}"
+            t["session"] += f"-run{i + 1}"
+            t["conversation"] = t["session"]
+            result = score(t, case)
+            t["outcome"] = {
+                "source": "fictional-shop-oracle",
+                "success": result["passed"],
+                "detail": "Fixture checks: "
+                + json.dumps(result["checks"], sort_keys=True),
+            }
+            save(db, project, Trace.model_validate(t))
+    audit(db, project, "dataset.seeded", version)
+    return version
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="secondpass")
+    parser.add_argument("--db", type=Path, default=database())
+    cmds = parser.add_subparsers(dest="cmd", required=True)
+    init = cmds.add_parser("init", help="Create a project and issue keys once")
+    init.add_argument("--name", default="My project")
+    demo = cmds.add_parser(
+        "demo", help="Create a separate seeded project and start the workbench"
+    )
+    demo.add_argument(
+        "--seed-only",
+        action="store_true",
+        help="Create the sample project without starting a server",
+    )
+    serve = cmds.add_parser("serve")
+    for p in (demo, serve):
+        p.add_argument("--port", type=int, default=8040)
+        p.add_argument("--host", default="127.0.0.1")
+    purge = cmds.add_parser(
+        "delete-project", help="Permanently remove one project and its stored artifacts"
+    )
+    purge.add_argument("project")
+    purge.add_argument(
+        "--confirm", required=True, help="Repeat the project ID to confirm deletion"
+    )
+    key = cmds.add_parser("rotate-key")
+    key.add_argument("project")
+    key.add_argument("scope", choices=["ingest", "review"])
+    artifact = cmds.add_parser(
+        "artifact",
+        help="Print the approved support configuration for an artifact version",
+    )
+    artifact.add_argument("project")
+    artifact.add_argument(
+        "--version", type=int, help="Defaults to latest approved version"
+    )
+    load = cmds.add_parser("dataset")
+    load.add_argument("project")
+    load.add_argument("path", type=Path, help="Reviewed JSON support cases")
+    for name in ("prune", "projects", "migrate"):
+        cmds.add_parser(name)
+    args = parser.parse_args(argv)
+    migrate(args.db)
+    if args.cmd in ("init", "demo"):
+        credentials = create_project(
+            args.db, args.name if args.cmd == "init" else "Parcel Support"
+        )
+        if args.cmd == "demo":
+            with connection(args.db, write=True) as db:
+                seed(db, credentials["project"])
+        print(json.dumps(credentials, indent=2), flush=True)
+    if args.cmd == "serve" or (args.cmd == "demo" and not args.seed_only):
+        import uvicorn
+
+        from .api import create_app
+
+        uvicorn.run(
+            create_app(args.db),
+            host=args.host,
+            port=args.port,
+            access_log=False,
+            limit_concurrency=64,
+        )
+    elif args.cmd == "projects":
+        with connection(args.db) as db:
+            for r in db.execute("SELECT id,name FROM projects"):
+                print(r["id"], r["name"])
+    elif args.cmd == "delete-project":
+        if args.confirm != args.project:
+            parser.error("--confirm must exactly match the project ID")
+        with connection(args.db, write=True) as db:
+            for table in ("schedules", "final_checks", "experiments"):
+                db.execute(f"DELETE FROM {table} WHERE project=?", (args.project,))
+            if not db.execute(
+                "DELETE FROM projects WHERE id=?", (args.project,)
+            ).rowcount:
+                parser.error("Unknown project")
+        print("Project deleted")
+    elif args.cmd == "rotate-key":
+        with connection(args.db, write=True) as db:
+            if not db.execute(
+                "SELECT 1 FROM projects WHERE id=?", (args.project,)
+            ).fetchone():
+                parser.error("Unknown project")
+            db.execute(
+                "DELETE FROM credentials WHERE project=? AND scope=?",
+                (args.project, args.scope),
+            )
+            token = issue_key(db, args.project, args.scope)
+            audit(db, args.project, "credential.rotated", args.scope)
+        print(token)
+    elif args.cmd == "artifact":
+        with connection(args.db) as db:
+            row = db.execute(
+                """SELECT body FROM artifacts WHERE project=? AND (? IS NULL OR version=?)
+                                ORDER BY version DESC LIMIT 1""",
+                (args.project, args.version, args.version),
+            ).fetchone()
+            if not row:
+                parser.error("Unknown project or artifact version")
+            print(json.dumps(json.loads(row[0]), sort_keys=True, indent=2))
+    elif args.cmd == "dataset":
+        if args.path.stat().st_size > 524288:
+            parser.error("Maximum dataset size is 512 KiB")
+        with connection(args.db, write=True) as db:
+            version = snapshot(db, args.project, json.loads(args.path.read_text()))
+            audit(db, args.project, "dataset.imported", version)
+        print(version)
+    elif args.cmd == "prune":
+        from .api import prune
+
+        with connection(args.db, write=True) as db:
+            print(prune(db))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,17 @@
+**
+!README.md
+!pyproject.toml
+!LICENSE
+!NOTICE
+!requirements.lock
+!secondpass/
+!secondpass/*.py
+!secondpass/migrations/
+!secondpass/migrations/*.sql
+!secondpass/fixtures/
+!secondpass/fixtures/baseline.json
+!secondpass/fixtures/cases.json
+!secondpass/static/
+!secondpass/static/*.html
+!secondpass/static/*.css
+!secondpass/static/*.js
