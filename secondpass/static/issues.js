@@ -52,24 +52,29 @@ function snapshotSelect(snapshots) {
       el(
         "option",
         { value: s.id },
-        s.id.slice(0, 12) + " · " + date(s.created),
+        s.workload + " · " + s.id.slice(0, 12) + " · " + date(s.created),
       ),
     ),
   );
 }
-function evaluationControls(issue, snapshots) {
-  if (
-    issue.agent !== "support-fixture" ||
-    !issue.interventions.some((i) => i.type === "workflow_configuration")
-  ) {
-    return empty("This failure pattern requires a workload-specific runner.");
-  }
+function evaluationControls(issue) {
+  const { workload, supported, snapshots } = issue.evaluation;
+  if (!supported)
+    return empty(
+      "The " +
+        workload +
+        " runner has no configuration search for this agent and failure pattern.",
+    );
   if (issue.status !== "reviewed")
     return empty(
       "Mark this issue reviewed to evaluate a configuration change.",
     );
   if (!snapshots.length)
-    return empty("Import a labeled dataset snapshot to evaluate this issue.");
+    return empty(
+      "No " +
+        workload +
+        " snapshot with an available final check has training examples labeled for this failure and intent.",
+    );
   const launch = el(
     "form",
     { class: "toolbar" },
@@ -246,9 +251,8 @@ function organization(issue, issues) {
 }
 
 export async function issueDetail(id, refresh) {
-  const [issue, snapshots, allIssues] = await Promise.all([
+  const [issue, allIssues] = await Promise.all([
     api(route("issues", id)),
-    api("datasets"),
     api("issues"),
   ]);
   const update = async (status) => {
@@ -406,7 +410,7 @@ export async function issueDetail(id, refresh) {
       ),
     ),
     section("Controlled evaluation"),
-    evaluationControls(issue, snapshots),
+    evaluationControls(issue),
     section("Issue membership"),
     organization(issue, allIssues),
   ];

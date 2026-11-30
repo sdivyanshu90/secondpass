@@ -36,6 +36,7 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: secondpass-ci
       SECONDPASS_PORT: '0'
+      SOURCE_DATE_EPOCH: '315532800'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,27 +59,39 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/source"
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/release" .
+          mkdir "$RUNNER_TEMP/source-copy"
+          tar -xzf "$RUNNER_TEMP"/rebuilt/*.tar.gz --strip-components=1 -C "$RUNNER_TEMP/source-copy"
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/rebuilt" "$RUNNER_TEMP/source-copy"
+          cmp "$RUNNER_TEMP"/release/*.whl "$RUNNER_TEMP"/rebuilt/*.whl
           python -m venv "$RUNNER_TEMP/wheel-env"
           bin="$RUNNER_TEMP/wheel-env/bin"
           "$bin/python" -m pip install -c requirements.lock "$RUNNER_TEMP"/release/*.whl
           cd "$RUNNER_TEMP"
           "$bin/python" -m pip check
-          "$bin/secondpass" --db wheel.db migrate
+          "$bin/secondpass" --db wheel.db demo --workload booking --seed-only > /dev/null
           "$bin/python" -I - <<'PY'
           import hashlib
           import os
+          import sqlite3
           from importlib.metadata import distribution
           from importlib.resources import files
           from pathlib import Path
+          from secondpass import __version__
+          from secondpass.api import create_app
 
           package = files("secondpass")
+          dist = distribution("secondpass")
+          assert create_app(Path("wheel.db")).openapi()["info"]["version"] == dist.version == __version__
+          with sqlite3.connect("wheel.db") as db:
+              assert db.execute("SELECT workload FROM projects").fetchall() == [("booking",)]
+              assert db.execute("SELECT DISTINCT agent FROM traces").fetchall() == [("booking-fixture",)]
           manifest = Path(os.environ["RUNNER_TEMP"], "source", "MANIFEST.sha256")
           for line in manifest.read_text().splitlines():
               expected, name = line.split("  ", 1)
               if name.startswith("secondpass/"):
                   installed = package.joinpath(name.removeprefix("secondpass/"))
                   assert hashlib.sha256(installed.read_bytes()).hexdigest() == expected, name
-          notices = {item.name for item in distribution("secondpass").files if "licenses" in item.parts}
+          notices = {item.name for item in dist.files if "licenses" in item.parts}
           assert {"NOTICE", "LICENSE"} <= notices, notices
           PY
       - name: Exercise Compose health and volume persistence
@@ -88,6 +101,7 @@ jobs:
           address=$(docker compose port workbench 8040)
           curl --silent --show-error --fail "http://$address/healthz" | python -c 'import json,sys; assert json.load(sys.stdin) == {"status":"ok"}'
           docker compose exec -T workbench secondpass init --name persistence-check > /dev/null
+          docker compose exec -T workbench secondpass demo --workload booking --seed-only > /dev/null
           docker compose down
           docker compose up --no-build --wait --wait-timeout 90
           docker compose exec -T workbench secondpass projects | grep -E '^[0-9a-f]{32} persistence-check$'

@@ -2,26 +2,30 @@ import argparse
 import json
 from pathlib import Path
 
-from .db import audit, connection, create_project, database, issue_key, migrate
+from .db import audit, connection, database, insert_project, issue_key, migrate, project_workload
 from .evaluation import snapshot
 from .schema import Trace
 from .store import save
-from .support import baseline, cases, run, score
+from .workloads import AGENTS, fixtures
 
 
 def seed(db, project):
-    rows = cases()
+    workload = project_workload(db, project)
+    runner = fixtures(workload)
+    rows = runner.cases()
+    config = runner.baseline()
     version = snapshot(db, project, rows)
+    source = {"support": "fictional-shop-oracle", "booking": "fictional-booking-oracle"}[workload]
     # Production-style sample sessions are separate from the evaluator's dev and test cases.
     for i in range(3):
         for case in (r for r in rows if r["partition"] == "train"):
-            t = run(case, baseline())
+            t = runner.run(case, config)
+            result = runner.score(t, case)
             t["id"] += f"-run{i + 1}"
             t["session"] += f"-run{i + 1}"
             t["conversation"] = t["session"]
-            result = score(t, case)
             t["outcome"] = {
-                "source": "fictional-shop-oracle",
+                "source": source,
                 "success": result["passed"],
                 "detail": "Fixture checks: "
                 + json.dumps(result["checks"], sort_keys=True),
@@ -40,6 +44,9 @@ def main(argv=None):
     demo = cmds.add_parser(
         "demo", help="Create a separate seeded project and start the workbench"
     )
+    for p in (init, demo):
+        p.add_argument("--workload", choices=tuple(AGENTS), default="support",
+                       help="Select the fixture runner and initial project artifact (default: support)")
     demo.add_argument(
         "--seed-only",
         action="store_true",
@@ -61,7 +68,7 @@ def main(argv=None):
     key.add_argument("scope", choices=["ingest", "review"])
     artifact = cmds.add_parser(
         "artifact",
-        help="Print the approved support configuration for an artifact version",
+        help="Print the approved project configuration for an artifact version",
     )
     artifact.add_argument("project")
     artifact.add_argument(
@@ -69,17 +76,17 @@ def main(argv=None):
     )
     load = cmds.add_parser("dataset")
     load.add_argument("project")
-    load.add_argument("path", type=Path, help="Reviewed JSON support cases")
+    load.add_argument("path", type=Path, help="Reviewed JSON cases for the project's workload")
     for name in ("prune", "projects", "migrate"):
         cmds.add_parser(name)
     args = parser.parse_args(argv)
     migrate(args.db)
     if args.cmd in ("init", "demo"):
-        credentials = create_project(
-            args.db, args.name if args.cmd == "init" else "Parcel Support"
-        )
-        if args.cmd == "demo":
-            with connection(args.db, write=True) as db:
+        demo_names = {"support": "Parcel Support", "booking": "Office Booking"}
+        name = args.name if args.cmd == "init" else demo_names[args.workload]
+        with connection(args.db, write=True) as db:
+            credentials = insert_project(db, name, args.workload)
+            if args.cmd == "demo":
                 seed(db, credentials["project"])
         print(json.dumps(credentials, indent=2), flush=True)
     if args.cmd == "serve" or (args.cmd == "demo" and not args.seed_only):

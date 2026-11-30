@@ -6,8 +6,8 @@ import hashlib
 import io
 import tarfile
 import tempfile
-import tomllib
 from pathlib import Path
+from runpy import run_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +29,8 @@ RELEASE_FILES = (
     "requirements.lock",
     "scripts/package_release.py",
     "secondpass/fixtures/baseline.json",
+    "secondpass/fixtures/booking-baseline.json",
+    "secondpass/fixtures/booking-cases.json",
     "secondpass/fixtures/cases.json",
 )
 SOURCE_PATTERNS = (
@@ -80,8 +82,7 @@ def add_bytes(archive, name, data):
 
 
 def build(output_dir):
-    with (ROOT / "pyproject.toml").open("rb") as metadata:
-        version = tomllib.load(metadata)["project"]["version"]
+    version = run_path(str(ROOT / "secondpass" / "__init__.py"))["__version__"]
     prefix = f"secondpass-{version}"
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary:

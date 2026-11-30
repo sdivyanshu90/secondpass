@@ -118,17 +118,38 @@ def issue_key(db, project, scope):
     return token
 
 
-def create_project(path, name):
+def project_workload(db, project):
+    cursor = db.execute("SELECT * FROM projects WHERE id=?", (project,))
+    row = cursor.fetchone()
+    if row is None:
+        raise ValueError("Unknown project")
+    # Earlier schemas contained only support projects.
+    fields = dict(zip((column[0] for column in cursor.description), row))
+    return fields.get("workload", "support")
+
+
+def create_project(path, name, workload="support"):
+    with connection(path, write=True) as db:
+        return insert_project(db, name, workload)
+
+
+def insert_project(db, name, workload="support"):
+    """Create the project, its keys and its baseline in the caller's transaction."""
     from .schema import redact
+    from .workloads import fixtures
 
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 160:
         raise ValueError("Project name must have 1 to 160 characters")
     name = redact(name.strip())
+    initial = fixtures(workload).baseline()
     project = uid()
-    with connection(path, write=True) as db:
+    if workload == "support":
         db.execute("INSERT INTO projects(id,name) VALUES(?,?)", (project, name))
-        keys = {scope: issue_key(db, project, scope) for scope in ("ingest", "review")}
-        initial = json.loads((ROOT / "fixtures/baseline.json").read_text())
-        db.execute("INSERT INTO artifacts VALUES(?,1,?)", (project, canonical(initial)))
-        audit(db, project, "project.created", project)
+    else:
+        db.execute(
+            "INSERT INTO projects(id,name,workload) VALUES(?,?,?)", (project, name, workload)
+        )
+    keys = {scope: issue_key(db, project, scope) for scope in ("ingest", "review")}
+    db.execute("INSERT INTO artifacts VALUES(?,1,?)", (project, canonical(initial)))
+    audit(db, project, "project.created", project)
     return {"project": project, **keys}

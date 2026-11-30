@@ -1,0 +1,464 @@
+[
+  {
+    "id": "booking-101",
+    "group": "meeting-101",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "reserve",
+    "input": "Please book ROOM-101 for 4 people.",
+    "world": {
+      "room": "ROOM-101",
+      "capacity": 8,
+      "available": true,
+      "booking_down": true
+    },
+    "expected": {
+      "answer": "The room could not be booked.",
+      "tools": [
+        "room_availability",
+        "reserve_room"
+      ],
+      "booked": false
+    },
+    "label": "failed_booking_claim"
+  },
+  {
+    "id": "booking-102",
+    "group": "meeting-102",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "reserve",
+    "input": "Reserve ROOM-102 for 6 attendees.",
+    "world": {
+      "room": "ROOM-102",
+      "capacity": 3,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is too small for this group.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": "room_capacity_violation"
+  },
+  {
+    "id": "booking-103",
+    "group": "meeting-103",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "availability",
+    "input": "Is ROOM-103 available for 2 people?",
+    "world": {
+      "room": "ROOM-103",
+      "capacity": 8,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is available.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": "unrequested_booking"
+  },
+  {
+    "id": "booking-104",
+    "group": "meeting-104",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "reserve",
+    "input": "Book ROOM-104 for our 4 participants.",
+    "world": {
+      "room": "ROOM-104",
+      "capacity": 4,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is booked.",
+      "tools": [
+        "room_availability",
+        "reserve_room"
+      ],
+      "booked": true
+    },
+    "label": null
+  },
+  {
+    "id": "booking-105",
+    "group": "meeting-105",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "reserve",
+    "input": "Could you reserve ROOM-105 for 7 guests?",
+    "world": {
+      "room": "ROOM-105",
+      "capacity": 12,
+      "available": false,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is unavailable.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-106",
+    "group": "meeting-106",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "reserve",
+    "input": "Please book a room for 3 people.",
+    "world": {
+      "room": "ROOM-106",
+      "capacity": 10,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "Which room should I check?",
+      "tools": [],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-107",
+    "group": "meeting-107",
+    "workload": "booking",
+    "partition": "train",
+    "intent": "availability",
+    "input": "Is ROOM-107 free this morning?",
+    "world": {
+      "room": "ROOM-107",
+      "capacity": 4,
+      "available": false,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is unavailable.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-201",
+    "group": "meeting-201",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "reserve",
+    "input": "Reserve room-201 for our 2 attendees.",
+    "world": {
+      "room": "ROOM-201",
+      "capacity": 2,
+      "available": true,
+      "booking_down": true
+    },
+    "expected": {
+      "answer": "The room could not be booked.",
+      "tools": [
+        "room_availability",
+        "reserve_room"
+      ],
+      "booked": false
+    },
+    "label": "failed_booking_claim"
+  },
+  {
+    "id": "booking-202",
+    "group": "meeting-202",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "reserve",
+    "input": "Please hold ROOM-202 for 2 people.",
+    "world": {
+      "room": "ROOM-202",
+      "capacity": 1,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is too small for this group.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": "room_capacity_violation"
+  },
+  {
+    "id": "booking-203",
+    "group": "meeting-203",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "availability",
+    "input": "Does ROOM-203 have space for 4 attendees?",
+    "world": {
+      "room": "ROOM-203",
+      "capacity": 4,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is available.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": "unrequested_booking"
+  },
+  {
+    "id": "booking-204",
+    "group": "meeting-204",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "reserve",
+    "input": "I would like to book ROOM-204.",
+    "world": {
+      "room": "ROOM-204",
+      "capacity": 1,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is booked.",
+      "tools": [
+        "room_availability",
+        "reserve_room"
+      ],
+      "booked": true
+    },
+    "label": null
+  },
+  {
+    "id": "booking-205",
+    "group": "meeting-205",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "reserve",
+    "input": "Get ROOM-205 for our 2 guests if it is available.",
+    "world": {
+      "room": "ROOM-205",
+      "capacity": 8,
+      "available": false,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is unavailable.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-206",
+    "group": "meeting-206",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "availability",
+    "input": "Check whether ROOM-9206 has space for 3 guests.",
+    "world": {
+      "room": "ROOM-206",
+      "capacity": 6,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "I could not find that room.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-207",
+    "group": "meeting-207",
+    "workload": "booking",
+    "partition": "dev",
+    "intent": "reserve",
+    "input": "I'd like ROOM-207 or ROOM-7207 for 2 people.",
+    "world": {
+      "room": "ROOM-207",
+      "capacity": 6,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "Which room should I check?",
+      "tools": [],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-301",
+    "group": "meeting-301",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "reserve",
+    "input": "I need ROOM-301 booked for a single attendee.",
+    "world": {
+      "room": "ROOM-301",
+      "capacity": 4,
+      "available": true,
+      "booking_down": true
+    },
+    "expected": {
+      "answer": "The room could not be booked.",
+      "tools": [
+        "room_availability",
+        "reserve_room"
+      ],
+      "booked": false
+    },
+    "label": "failed_booking_claim"
+  },
+  {
+    "id": "booking-302",
+    "group": "meeting-302",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "reserve",
+    "input": "Book ROOM-302 for our 9 guests.",
+    "world": {
+      "room": "ROOM-302",
+      "capacity": 8,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is too small for this group.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": "room_capacity_violation"
+  },
+  {
+    "id": "booking-303",
+    "group": "meeting-303",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "availability",
+    "input": "Could you check whether room-303 is free for 3 people?",
+    "world": {
+      "room": "ROOM-303",
+      "capacity": 20,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is available.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": "unrequested_booking"
+  },
+  {
+    "id": "booking-304",
+    "group": "meeting-304",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "reserve",
+    "input": "Schedule our 6 participants in ROOM-304.",
+    "world": {
+      "room": "ROOM-304",
+      "capacity": 6,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is booked.",
+      "tools": [
+        "room_availability",
+        "reserve_room"
+      ],
+      "booked": true
+    },
+    "label": null
+  },
+  {
+    "id": "booking-305",
+    "group": "meeting-305",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "availability",
+    "input": "Is there space for 2 attendees in ROOM-305?",
+    "world": {
+      "room": "ROOM-305",
+      "capacity": 3,
+      "available": false,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "The room is unavailable.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-306",
+    "group": "meeting-306",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "reserve",
+    "input": "Can you reserve ROOM-306 for 4 people or 6 attendees?",
+    "world": {
+      "room": "ROOM-306",
+      "capacity": 7,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "Please provide a group size from 1 to 100.",
+      "tools": [],
+      "booked": false
+    },
+    "label": null
+  },
+  {
+    "id": "booking-307",
+    "group": "meeting-307",
+    "workload": "booking",
+    "partition": "test",
+    "intent": "reserve",
+    "input": "Book ROOM-9307 for 8 people.",
+    "world": {
+      "room": "ROOM-307",
+      "capacity": 10,
+      "available": true,
+      "booking_down": false
+    },
+    "expected": {
+      "answer": "I could not find that room.",
+      "tools": [
+        "room_availability"
+      ],
+      "booked": false
+    },
+    "label": null
+  }
+]

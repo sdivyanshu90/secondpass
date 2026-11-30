@@ -12,7 +12,7 @@ curl --fail-with-body --silent --show-error \
   "$SECONDPASS_URL/api/experiments/$EXPERIMENT/patch" -o agent.patch
 git apply --check agent.patch
 git apply agent.patch
-git diff -- examples/customer-support/agent.json
+git diff -- examples/customer-support/agent.json examples/room-booking/agent.json
 ```
 
 Run the Git commands from the repository root. To undo the uncommitted change, run `git apply --reverse --check agent.patch` followed by `git apply --reverse agent.patch`. An exported patch is available for inspection at any review stage. Draft publication requires a passing final gate and an explicit approval recorded in the experiment.
@@ -30,7 +30,7 @@ python -m secondpass.github "$PROJECT" "$EXPERIMENT" \
   --base-sha "$REVIEWED_BASE_COMMIT" --create-draft
 ```
 
-Omit `--base-sha "$REVIEWED_BASE_COMMIT"` to pin the current tip on the first attempt. The base must contain the exact reviewed bytes of `examples/customer-support/agent.json` as a regular file. The CLI constructs one commit on that base, preserving other files and the artifact's file mode. It records the base, proposed commit and SHA-256 of the reviewed diff in SQLite before creating `secondpass/<experiment-id>`. It then requests a draft PR and prints the URL. Existing branches are read-only to the publisher.
+Omit `--base-sha "$REVIEWED_BASE_COMMIT"` to pin the current tip on the first attempt. The support workload uses `examples/customer-support/agent.json` and booking uses `examples/room-booking/agent.json`. The publisher checks the experiment against the project's workload and the saved baseline and approved artifact versions. The base must contain the exact reviewed bytes at that workload's fixed path as a regular file. Older support reports retain their original path. The CLI constructs one commit on that base, preserving other files and the artifact's file mode. It records the base, proposed commit and SHA-256 of the reviewed diff in SQLite before creating `secondpass/<experiment-id>`. It then requests a draft PR and prints the URL. Existing branches are read-only to the publisher.
 
 The destination receives the candidate configuration, the experiment and cluster IDs, artifact versions, commit IDs and aggregate final pass and regression counts. The local report contains the trace evidence and per-case results. Repository reviewers control merging and deployment.
 

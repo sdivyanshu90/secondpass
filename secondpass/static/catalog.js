@@ -29,12 +29,22 @@ export async function datasets(id) {
         "Immutable snapshots with group-separated evaluation partitions.",
       ),
       table(
-        ["Snapshot", "Training", "Development", "Held-out", "Created"],
+        [
+          "Snapshot",
+          "Workload",
+          "Training",
+          "Development",
+          "Held-out",
+          "Final check",
+          "Created",
+        ],
         rows.map((s) => [
           link(shortId(s.id), route("datasets", s.id)),
+          s.workload,
           num(s.partitions.train),
           num(s.partitions.dev),
           num(s.partitions.test),
+          s.final_unavailable_reason ?? "Available",
           date(s.created),
         ]),
         "Import a reviewed dataset with the secondpass dataset command.",
@@ -50,6 +60,7 @@ export async function datasets(id) {
       "p",
       { class: "section-note" },
       [
+        report.workload + " workload",
         report.mode,
         report.evaluator,
         report.partitions.map(nice).join(" + ") + " partitions",

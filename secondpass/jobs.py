@@ -1,10 +1,13 @@
 """Durable scheduled development evaluations. Execute with an operator-owned timer."""
 
 import argparse
+import json
 import time
 
-from .db import audit, canonical, connection, database, migrate, now, uid
-from .evaluation import launch
+from .db import (
+    audit, canonical, connection, database, migrate, now, project_workload, uid,
+)
+from .evaluation import can_optimize, final_unavailability, launch, target_training
 
 
 def schedule(db, project, cluster, dataset, interval_seconds, budget=1000):
@@ -12,15 +15,25 @@ def schedule(db, project, cluster, dataset, interval_seconds, budget=1000):
         raise ValueError("Interval must be between one minute and one year")
     if type(budget) is not int or not 1 <= budget <= 10000:
         raise ValueError("Budget must be between 1 and 10000 fixture executions")
-    if not db.execute(
-        "SELECT 1 FROM clusters WHERE project=? AND id=? AND status='reviewed'",
+    issue = db.execute(
+        "SELECT * FROM clusters WHERE project=? AND id=? AND status='reviewed'",
         (project, cluster),
-    ).fetchone():
+    ).fetchone()
+    if not issue:
         raise ValueError("Review the issue before scheduling evaluation")
-    if not db.execute(
-        "SELECT 1 FROM datasets WHERE project=? AND id=?", (project, dataset)
-    ).fetchone():
+    if not can_optimize(project_workload(db, project), issue):
+        raise ValueError("This issue requires a workload-specific runner")
+    data = db.execute(
+        "SELECT body FROM datasets WHERE project=? AND id=?", (project, dataset)
+    ).fetchone()
+    if not data:
         raise ValueError("Unknown snapshot")
+    rows = json.loads(data["body"])
+    unavailable = final_unavailability(db, project, dataset, rows)
+    if unavailable:
+        raise ValueError(unavailable)
+    if not target_training(rows, issue):
+        raise ValueError("No labeled training examples for this category and intent")
     key = uid()
     db.execute(
         """INSERT INTO schedules(project,id,cluster,dataset,interval_seconds,budget,due)

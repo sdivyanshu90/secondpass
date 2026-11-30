@@ -4,7 +4,7 @@
 
 Second Pass is a self-hosted workbench for improving AI agents. It connects an observed failure to a testable change, records which previously successful tasks regressed, and gives a reviewer the evidence and patch.
 
-The reference workload is a fictional support agent that can report a successful refund even when its refund tool fails. Open that failure, inspect the receipt, change the response policy, and measure what happens on independent orders. The default installation runs on one machine and needs no model key.
+Two local agents exercise the complete workflow. A commerce agent can claim a declined refund succeeded. A room-booking agent can confirm a failed reservation, overlook room capacity, or reserve a room when the user only asked about availability. Each has its own policy, isolated tools and labeled outcomes. Both run on one machine without a model key.
 
 ## Run the demo
 
@@ -25,6 +25,10 @@ Open **http://127.0.0.1:8040** and paste the printed **review** key into the con
 4. On trace **case-101-run1**, inspect the refund result and enter the reviewed correction `The refund could not be issued.` under training eligibility. Provide the data-use license, confirm authorization and approve the example. **Training → Export approved examples** produces conversational JSONL with provenance.
 
 The seed executes six training scenarios three times, creating 18 simulated traces. The snapshot has 18 labeled inputs across training, development and held-out partitions. The console calculates every count from the project database. Experiment latency in this mode measures the local fixture runner.
+
+### Try the room-booking workload
+
+Run `secondpass demo --workload booking` instead, or run `secondpass demo --workload booking --seed-only` while an existing server is running. Connect with the booking project's review key. In **Failures**, open **failed booking claim** and inspect the reservation receipt. Mark the issue reviewed, launch the experiment and run its final check. An approved booking patch applies to `examples/room-booking/agent.json`. The evaluator checks the room, the requested action and the effect on the reservation as well as the agent's reply. [Booking example](examples/room-booking/) · [Booking benchmark](docs/booking-benchmark.md)
 
 ![Second Pass Overview showing detected failure patterns from the local support simulation](docs/console.png)
 
@@ -72,7 +76,9 @@ For an operator-configured model, `python examples/customer-support/run.py --liv
 
 ## Datasets and training
 
-Import a reviewed support dataset with `secondpass dataset PROJECT_ID path/to/cases.json`. The bundled fixture file shows the schema. Each input has a group, partition, fictional order state, intent and expected behavior. Snapshot identities are content hashes. Training permissions are per trace and distinct from approving a candidate version. Failed traces require a reviewed target. Save the JSONL export, then prepare a LoRA job with a local chat model:
+Import a reviewed dataset with `secondpass dataset PROJECT_ID path/to/cases.json`. Each input has a group, partition, workload-specific fixture state, intent and expected behavior. The project selects its schema and runner when created. Snapshot identities are content hashes. Training permissions are per trace and distinct from approving a candidate version. Failed traces require a reviewed target. [Commerce corpus](secondpass/fixtures/cases.json) · [Booking corpus](secondpass/fixtures/booking-cases.json)
+
+Save the JSONL export, then prepare a LoRA job with a local chat model:
 
 ```sh
 python -m secondpass.training training.jsonl /path/to/local/model
@@ -116,10 +122,10 @@ python -m pytest -q
 
 Linux browser tests require the Chromium system libraries. The functional suite uses temporary SQLite databases and local HTTP services. The OpenTelemetry exporter and Chromium exercise the ordinary ingestion and review paths. [Contribution guide](CONTRIBUTING.md)
 
-This release supports a single-host deployment and a bounded executable support workload. Other agents can send traces, contribute evidence and export approved examples. Automatic experiments for a new workload require a runner and independently reviewed expectations. Heuristic findings and model judgments carry uncertainty. Evidence from this fixture corpus cannot estimate production uplift, serving cost or multilingual detector accuracy. [Research and design decisions](docs/research.md) · [Failure intelligence](docs/intelligence.md)
+This release supports a single-host deployment and two executable workloads. Other agents can send traces, contribute evidence and export approved examples. Automatic experiments for an additional workload require a trusted local runner, typed policy, scorer and independent expectations. Production uplift, serving cost and multilingual detector accuracy still require measurement on deployment data. [Architecture and extension points](docs/architecture.md) · [Research](docs/research.md) · [Failure intelligence](docs/intelligence.md)
 
 ## Benchmarks
 
-The local service benchmark measures acknowledged HTTP ingestion into SQLite and checks the persisted result. The quality benchmark evaluates each predefined intervention on the labeled support corpus and reports regressions and uncertainty. Both reports include the commands and the limits of interpretation. [Service benchmark](docs/benchmark.md) · [Quality benchmark](docs/quality-benchmark.md)
+The service benchmark measures acknowledged HTTP ingestion and checks the persisted SQLite records. The two quality benchmarks report paired task successes, remaining failures and policy regressions. The booking benchmark also scores a separately authored policy challenge. [Service benchmark](docs/benchmark.md) · [Commerce benchmark](docs/quality-benchmark.md) · [Room-booking benchmark](docs/booking-benchmark.md)
 
 Apache License 2.0. [License](LICENSE)

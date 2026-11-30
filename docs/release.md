@@ -69,15 +69,18 @@ Protect backups like the live workspace. Keep the previous release and a verifie
 Run these commands from the source root using Python 3.11 or newer, GNU tar and SHA-256 utilities. The source builder is standard-library only. It selects repository inputs by path, rejects symlink inputs and writes fixed archive metadata. The archive contains the application, migrations, fixtures, examples, tests, docs and its own build script. Its per-file manifest records the SHA-256 digest of each selected input. The sidecar checksum covers the whole compressed archive.
 
 ```sh
-python3 scripts/package_release.py --output-dir dist
-(cd dist && sha256sum --strict -c secondpass-0.1.0-source.tar.gz.sha256)
+archive=$(python3 scripts/package_release.py --output-dir dist)
+(cd "$(dirname "$archive")" && sha256sum --strict -c "$(basename "$archive").sha256")
 source_dir=$(mktemp -d)
-tar -xzf dist/secondpass-0.1.0-source.tar.gz --strip-components=1 -C "$source_dir"
+tar -xzf "$archive" --strip-components=1 -C "$source_dir"
 (cd "$source_dir" && sha256sum --quiet --strict -c MANIFEST.sha256)
+export SOURCE_DATE_EPOCH=315532800
 python3 -m pip wheel --no-deps --wheel-dir "$PWD/dist" "$source_dir"
 ```
 
-Review `MANIFEST.sha256` in the extraction before distributing the files. The wheel carries the CLI, SDK, server, static assets, migrations, reference fixtures, LICENSE and NOTICE. The complete source archive also supplies Compose, documentation and contribution materials.
+The package, OpenAPI document, wheel and source archive take their version from `secondpass.__version__`. The fixed build epoch is January 1, 1980, the earliest timestamp the wheel's ZIP format supports. CI compares wheel bytes from two separate source extractions using the same build environment.
+
+Review `MANIFEST.sha256` in the extraction before distributing the files. The wheel carries the CLI, SDK, server, static assets, migrations, support and room-booking fixtures, LICENSE and NOTICE. The complete source archive also supplies Compose, documentation, examples and contribution materials.
 
 For a machine without package-index access, prepare a wheelhouse using a connected machine with the same target platform and Python ABI. The wheelhouse can also build the Second Pass wheel from the verified source with the package index disabled.
 
@@ -85,7 +88,7 @@ For a machine without package-index access, prepare a wheelhouse using a connect
 wheelhouse=$(mktemp -d)
 python3 -m pip download --only-binary=:all: --dest "$wheelhouse" -r requirements.lock \
   setuptools==78.1.1 wheel==0.46.3 packaging==26.4
-python3 -m pip wheel --no-index --find-links "$wheelhouse" --no-deps \
+SOURCE_DATE_EPOCH=315532800 python3 -m pip wheel --no-index --find-links "$wheelhouse" --no-deps \
   --wheel-dir "$wheelhouse" "$source_dir"
 ```
 
@@ -94,8 +97,9 @@ Transfer the wheelhouse and `requirements.lock` to the target host, set `wheelho
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install --no-index --find-links "$wheelhouse" \
-  -r requirements.lock secondpass==0.1.0
+  -r requirements.lock "$wheelhouse"/secondpass-*-py3-none-any.whl
 .venv/bin/python -m pip check
+.venv/bin/secondpass demo --workload booking --seed-only
 .venv/bin/secondpass demo
 ```
 

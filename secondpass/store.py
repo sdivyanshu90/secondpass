@@ -1,6 +1,7 @@
 """Project-scoped persistence and derived evidence."""
 
 import json
+from unicodedata import normalize
 
 from .clusters import issue_detail, issue_list, record_finding
 from .db import audit, canonical, now
@@ -8,6 +9,7 @@ from .evaluation import fingerprint
 from .intelligence import RULES, cluster_key, detect
 from .schema import private_id, redact
 from .support import ORDER_ID
+from .workloads import AGENTS, ENTITY_FIELDS, case_workload, fixtures
 
 __all__ = (
     "Conflict",
@@ -173,14 +175,34 @@ def protected_examples(rows):
         if case["partition"] in ("dev", "test"):
             for kind, value in (("group", case["group"]), ("case", case["id"])):
                 identities.update(((kind, value), (kind, private_id(value))))
-            identities.add(("support-order", case["world"]["order"]))
+            workload = case_workload(case)
+            field = ENTITY_FIELDS[workload]
+            entity = case["world"][field]
+            if workload == "booking":
+                entity = fixtures(workload).room_key(entity)
+            identities.add((f"{workload}-{field}", entity))
             inputs.update(
                 (fingerprint(case["input"]), fingerprint(redact(case["input"])))
             )
     return identities, inputs
 
 
-def training_overlaps(trace, protected_identities, protected_inputs):
+def _text_fields(value):
+    """Visit persisted text, including object keys used to index tool receipts by room."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        yield from value.keys()
+        for child in value.values():
+            yield from _text_fields(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _text_fields(child)
+
+
+def training_overlaps(trace, protected_identities, protected_inputs, *, target=""):
+    if not protected_identities and not protected_inputs:
+        return False
     for kind, value in (
         ("group", trace["session"]),
         ("group", trace.get("conversation")),
@@ -197,7 +219,14 @@ def training_overlaps(trace, protected_identities, protected_inputs):
         for q in questions
     ):
         return True
-    if trace["agent"] != "support-fixture":
+    if trace["agent"] == AGENTS["booking"]:
+        booking = fixtures("booking")
+        return any(
+            ("booking-room", booking.room_key(match.group())) in protected_identities
+            for text in _text_fields([trace, target])
+            for match in booking.ROOM_MENTION.finditer(normalize("NFKC", text))
+        )
+    if trace["agent"] != AGENTS["support"]:
         return False
     orders = {order for question in questions for order in ORDER_ID.findall(question)}
     for span in trace["spans"]:
@@ -276,7 +305,7 @@ def training_row(db, project, trace_id, target, license):
         raise KeyError("Trace")
     trace = json.loads(row[0])
     target = _reviewed_target(trace, target, license, row[1])
-    if training_overlaps(trace, *_project_protected_examples(db, project)):
+    if training_overlaps(trace, *_project_protected_examples(db, project), target=target):
         raise ValueError("Trace overlaps a protected evaluation partition")
     db.execute(
         "INSERT OR REPLACE INTO training VALUES(?,?,?,?)",
@@ -306,11 +335,11 @@ def export_training(db, project):
         (project,),
     ):
         trace = json.loads(row[0])
-        if training_overlaps(trace, *protected):
-            continue
         try:
             target = _reviewed_target(trace, row[1], row[2], row[3])
         except ValueError:
+            continue
+        if training_overlaps(trace, *protected, target=target):
             continue
         context = redact(trace["messages"][:-1])
         key = fingerprint(canonical(context))

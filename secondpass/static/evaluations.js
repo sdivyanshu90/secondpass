@@ -171,7 +171,11 @@ export async function experimentDetail(id, refresh) {
     link("All evaluations", "evaluations"),
     heading(
       "Candidate review",
-      report.mode + " · baseline v" + experiment.baseline,
+      report.workload +
+        " workload · " +
+        report.mode +
+        " · baseline v" +
+        experiment.baseline,
     ),
     box(
       el(

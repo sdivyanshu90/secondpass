@@ -323,6 +323,22 @@ def test_challenger_quality_parity_preserves_subchecks_and_unknown_usage():
     assert not loss["passes_gate"] and loss["check_regressions"]["tool_sequence"] == 1
 
 
+def test_study_refuses_historical_split_conflict_before_provider_call(
+    workspace, scripted_server
+):
+    args = study_args(workspace, scripted_server)
+    historical = cases()
+    historical[0]["partition"] = "test"
+    with connection(workspace.path, write=True) as db:
+        db.execute(
+            "INSERT INTO datasets(project,id,created,body) VALUES(?,?,?,?)",
+            (args["project"], "older-snapshot", 1, canonical(historical)),
+        )
+    with pytest.raises(ValueError, match="different partition"):
+        run_study(**args)
+    assert scripted_server.requests == []
+
+
 def write_export(path):
     record = {
         "messages": [

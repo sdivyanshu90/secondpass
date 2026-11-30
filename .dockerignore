@@ -10,6 +10,8 @@
 !secondpass/migrations/*.sql
 !secondpass/fixtures/
 !secondpass/fixtures/baseline.json
+!secondpass/fixtures/booking-baseline.json
+!secondpass/fixtures/booking-cases.json
 !secondpass/fixtures/cases.json
 !secondpass/static/
 !secondpass/static/*.html

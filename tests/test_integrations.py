@@ -1,5 +1,6 @@
 """GitHub REST contract backed by local Git objects and real SQLite worker tests."""
 
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import urllib.error
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -223,6 +225,143 @@ def publish(approved, remote, **kwargs):
         approved.path,
         **kwargs,
     )
+
+
+class ArtifactRemote:
+    """In-memory repository exposing one artifact and the draft it receives."""
+
+    def __init__(self, path, source):
+        self.base = "1" * 40
+        self.root = "2" * 40
+        self.candidate_tree = "3" * 40
+        self.head = "4" * 40
+        self.refs = {"main": self.base}
+        self.writes = []
+        self.pull = None
+        self.change = None
+        oid = hashlib.sha1(f"blob {len(source)}\0".encode() + source, usedforsecurity=False).hexdigest()
+        parts = path.split("/")
+        trees = [self.root, "5" * 40, "6" * 40]
+        entries = [
+            {"path": parts[0], "sha": trees[1], "mode": "040000", "type": "tree"},
+            {"path": parts[1], "sha": trees[2], "mode": "040000", "type": "tree"},
+            {"path": parts[2], "sha": oid, "mode": "100644", "type": "blob"},
+        ]
+        self.trees = {tree: {"tree": [entry]} for tree, entry in zip(trees, entries, strict=True)}
+
+    def __call__(self, method, path, data):
+        assert path.startswith(PREFIX + "/")
+        route = urllib.parse.urlsplit(path[len(PREFIX):]).path
+        if method == "GET":
+            if route.startswith("/git/ref/heads/"):
+                name = route.removeprefix("/git/ref/heads/")
+                if name not in self.refs:
+                    raise http_error(404)
+                return {"ref": "refs/heads/" + name, "object": {"type": "commit", "sha": self.refs[name]}}
+            if route == "/git/commits/" + self.base:
+                return {"tree": {"sha": self.root}}
+            if route.startswith("/git/trees/"):
+                return self.trees[route.rsplit("/", 1)[1]]
+            if route == "/pulls":
+                return [self.pull] if self.pull else []
+            if route == "/pulls/1":
+                return self.pull
+        assert method == "POST"
+        self.writes.append(route)
+        if route == "/git/trees":
+            self.change, = data["tree"]
+            assert data["base_tree"] == self.root
+            return {"sha": self.candidate_tree}
+        if route == "/git/commits":
+            assert data["parents"] == [self.base] and data["tree"] == self.candidate_tree
+            return {"sha": self.head, "parents": [{"sha": self.base}], "tree": {"sha": self.candidate_tree}}
+        if route == "/git/refs":
+            assert data["ref"].startswith("refs/heads/secondpass/") and data["sha"] == self.head
+            self.refs[data["ref"].removeprefix("refs/heads/")] = self.head
+            return {}
+        assert route == "/pulls" and data["draft"] is True
+        self.pull = {"state": "open", "draft": True, "number": 1, "title": data["title"], "body": data["body"]}
+        for side in ("head", "base"):
+            name = data[side]
+            self.pull[side] = {"ref": name, "sha": self.refs[name], "repo": {"full_name": REPO}}
+        return self.pull
+
+
+def assert_workload_publication(approved, expected_path, workload):
+    source = (Path(__file__).resolve().parents[1] / expected_path).read_bytes()
+    remote = ArtifactRemote(expected_path, source)
+    assert publish(approved, remote) == publish(approved, remote) == "https://github.com/Parcel/support/pull/1"
+    assert remote.writes == ["/git/trees", "/git/commits", "/git/refs", "/pulls"]
+    assert remote.change == {"path": expected_path, "type": "blob", "mode": "100644",
+                             "content": json.dumps(approved.report["candidate"], indent=2, sort_keys=True) + "\n"}
+    assert approved.report["diff"].startswith(f"--- a/{expected_path}\n+++ b/{expected_path}\n")
+    assert workload + "-agent" in remote.pull["title"] and expected_path in remote.pull["body"]
+
+
+def test_booking_approval_publishes_only_its_reviewed_configuration(workspace):
+    project = create_project(workspace.path, "Room reservations", workload="booking")["project"]
+    with connection(workspace.path, write=True) as db:
+        dataset = seed(db, project)
+        issue = next(i for i in issue_list(db, project) if i["category"] == "failed_booking_claim")["id"]
+        db.execute("UPDATE clusters SET status='reviewed' WHERE project=? AND id=?", (project, issue))
+        experiment = launch(db, project, issue, dataset, 1000)
+        assert decide(db, project, experiment, "final") == "pending"
+        assert decide(db, project, experiment, "approve") == "approved"
+        report = json.loads(db.execute("SELECT report FROM experiments WHERE project=? AND id=?",
+                                       (project, experiment)).fetchone()[0])
+    approved = SimpleNamespace(project=project, experiment=experiment, path=workspace.path, report=report)
+    expected_path = "examples/room-booking/agent.json"
+    wrong = ArtifactRemote(expected_path, (ROOT / "fixtures/baseline.json").read_bytes())
+    with pytest.raises(ValueError, match="Remote baseline"):
+        publish(approved, wrong)
+    assert not wrong.writes
+    assert_workload_publication(approved, expected_path, "booking")
+
+
+def test_older_support_report_keeps_its_original_destination(approved):
+    approved.report.pop("workload", None)
+    approved.report.pop("artifact_path", None)
+    with connection(approved.path, write=True) as db:
+        db.execute("UPDATE experiments SET report=? WHERE project=? AND id=?",
+                   (json.dumps(approved.report), approved.project, approved.experiment))
+    assert_workload_publication(approved, "examples/customer-support/agent.json", "support")
+
+
+@pytest.mark.parametrize("field", ["workload", "artifact_path", "baseline", "candidate", "approved_version", "diff"])
+def test_changed_local_approval_fails_before_contacting_github(approved, field):
+    report = approved.report
+    if field == "workload":
+        report[field] = "booking"
+    elif field == "artifact_path":
+        report[field] = "examples/room-booking/agent.json"
+    elif field == "approved_version":
+        report[field] += 1
+    elif field == "diff":
+        report[field] = report[field].replace("customer-support", "room-booking")
+    else:
+        report[field]["lookup_attempts"] = 4
+        report["diff"] = github.patch(report["baseline"], report["candidate"])
+    with connection(approved.path, write=True) as db:
+        db.execute("UPDATE experiments SET report=? WHERE project=? AND id=?",
+                   (json.dumps(report), approved.project, approved.experiment))
+
+    def unexpected(*_):
+        pytest.fail("Mismatched evidence must be rejected before a remote call")
+
+    with pytest.raises(ValueError):
+        publish(approved, unexpected)
+
+
+def test_support_artifacts_cannot_be_relabelled_as_a_booking_approval(approved):
+    report = approved.report
+    report.update(workload="booking", artifact_path="examples/room-booking/agent.json",
+                  diff=github.patch(report["baseline"], report["candidate"], "booking"))
+    with connection(approved.path, write=True) as db:
+        db.execute("UPDATE projects SET workload='booking' WHERE id=?", (approved.project,))
+        db.execute("UPDATE experiments SET report=? WHERE project=? AND id=?",
+                   (json.dumps(report), approved.project, approved.experiment))
+    with pytest.raises(ValueError, match="invalid for the booking workload"):
+        publish(approved, lambda *_: pytest.fail("Invalid workload policy reached transport"))
 
 
 def test_publish_cli_and_retry_identical_reviewed_diff(
@@ -478,6 +617,29 @@ def test_schedule_api_concurrent_worker_and_cancel(service):
     assert app.get("/api/schedules").json()[0]["interval_seconds"] == 90
     assert app.delete(endpoint).status_code == 200
     assert not jobs.tick(workspace.path)
+
+
+def test_schedule_rejects_ineligible_snapshots_before_queueing(workspace):
+    from secondpass.evaluation import snapshot
+    from secondpass.support import cases
+
+    project = workspace.keys["project"]
+    issue = reviewed(workspace)
+    with connection(workspace.path, write=True) as db:
+        rows = cases()
+        for row in rows:
+            if row["partition"] == "train":
+                row.pop("label", None)
+        unlabeled = snapshot(db, project, rows)
+        with pytest.raises(ValueError, match="No labeled training examples"):
+            jobs.schedule(db, project, issue, unlabeled, 60)
+        experiment = launch(db, project, issue, workspace.dataset, 100)
+        decide(db, project, experiment, "final")
+        with pytest.raises(ValueError, match="Final partition already consumed"):
+            jobs.schedule(db, project, issue, workspace.dataset, 60)
+        with pytest.raises(ValueError, match="overlap a previous final check"):
+            jobs.schedule(db, project, issue, unlabeled, 60)
+        assert db.execute("SELECT count(*) FROM schedules").fetchone()[0] == 0
 
 
 def test_schedule_failure_keeps_last_success_and_clears_partial_writes(

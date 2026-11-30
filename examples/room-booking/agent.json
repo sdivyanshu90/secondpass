@@ -1,0 +1,5 @@
+{
+  "confirm_booking": false,
+  "reserve_on_inquiry": true,
+  "respect_capacity": false
+}

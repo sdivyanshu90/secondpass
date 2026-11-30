@@ -9,11 +9,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .db import audit, canonical, connection, database, digest, migrate
+from .db import audit, canonical, connection, database, digest, migrate, project_workload
 from .evaluation import patch
 from .sdk import NoRedirect
+from .workloads import ARTIFACT_PATHS, fixtures
 
-FILE = "examples/customer-support/agent.json"
+FILE = ARTIFACT_PATHS["support"]
 RECEIPT = "SELECT * FROM github_publications WHERE project=? AND experiment=? AND repository=?"
 
 
@@ -65,7 +66,7 @@ class _Repository:
             raise ValueError("GitHub returned a different reference")
         return _oid(value["object"]["sha"])
 
-    def reviewed_commit(self, experiment, base_sha, report, existing_head):
+    def reviewed_commit(self, experiment, base_sha, report, artifact_path, existing_head):
         commit = None
         if existing_head:
             commit = self.api("GET", "/git/commits/" + existing_head)
@@ -73,7 +74,7 @@ class _Repository:
                 raise ValueError("Earlier review branch has diverged from the base")
         root = _oid(self.api("GET", "/git/commits/" + base_sha)["tree"]["sha"])
         tree = root
-        parts = FILE.split("/")
+        parts = artifact_path.split("/")
         for index, part in enumerate(parts):
             entries = self.api("GET", "/git/trees/" + tree)["tree"]
             entry = next((item for item in entries if item["path"] == part), None)
@@ -93,7 +94,7 @@ class _Repository:
         if hashlib.sha1(blob, usedforsecurity=False).hexdigest() != entry["sha"]:
             raise ValueError("Remote baseline differs from the reviewed artifact")
         change = {
-            "path": FILE,
+            "path": artifact_path,
             "mode": entry["mode"],
             "type": "blob",
             "content": _artifact(report["candidate"]),
@@ -224,14 +225,34 @@ def publish(
     key = project, experiment, repository
     with connection(path) as db:
         row = db.execute(
-            "SELECT * FROM experiments WHERE project=? AND id=? AND status='approved'",
+            """SELECT e.*, b.body AS original_body, c.body AS approved_body
+               FROM experiments e
+               LEFT JOIN artifacts b ON b.project=e.project AND b.version=e.baseline
+               LEFT JOIN artifacts c ON c.project=e.project AND c.version=e.baseline+1
+               WHERE e.project=? AND e.id=? AND e.status='approved'""",
             (project, experiment),
         ).fetchone()
         if not row:
             raise ValueError("An approved experiment is required")
+        workload = project_workload(db, project)
         report = json.loads(row["report"])
         receipt = db.execute(RECEIPT, key).fetchone()
-    diff = patch(report["baseline"], report["candidate"])
+    if workload not in ARTIFACT_PATHS or report.get("workload", "support") != workload:
+        raise ValueError("Approved experiment and project workloads differ")
+    artifact_path = ARTIFACT_PATHS[workload]
+    if report.get("artifact_path", artifact_path) != artifact_path:
+        raise ValueError("Reviewed artifact path differs from the project workload")
+    if report.get("approved_version") != row["baseline"] + 1:
+        raise ValueError("Approved artifact version differs from the experiment")
+    validate_policy = fixtures(workload).validate_policy
+    for name, column in (("baseline", "original_body"), ("candidate", "approved_body")):
+        if row[column] is None or canonical(json.loads(row[column])) != canonical(report.get(name)):
+            raise ValueError(f"Reviewed {name} differs from the project's versioned artifact")
+        try:
+            validate_policy(report[name])
+        except ValueError as exc:
+            raise ValueError(f"Reviewed {name} is invalid for the {workload} workload") from exc
+    diff = patch(report["baseline"], report["candidate"], workload)
     if not diff or diff != report["diff"]:
         raise ValueError("Candidate differs from the reviewed patch")
     diff_hash = digest(diff)
@@ -256,7 +277,7 @@ def publish(
         if receipt is None:
             # Old workspaces recorded just the experiment ID. Recover only if
             # the earlier branch's complete tree and sole parent still match.
-            head = repo.reviewed_commit(experiment, tip, report, existing_head)
+            head = repo.reviewed_commit(experiment, tip, report, artifact_path, existing_head)
             # Commit the pin before creating any visible branch.
             receipt = _pin(path, key, base, tip, head, diff_hash)
     if (receipt["base"], receipt["base_sha"], receipt["diff_sha256"]) != (
@@ -284,7 +305,7 @@ def publish(
         result = report["final"]
         body = (
             f"Approved Second Pass experiment `{experiment}` for cluster `{row['cluster']}`. "
-            f"Artifact v{row['baseline']} to v{report['approved_version']}. "
+            f"Artifact `{artifact_path}` v{row['baseline']} to v{report['approved_version']}. "
             f"Base `{tip}`, candidate `{head}`.\n\n"
             f"On the independent {report['mode']}, {result['candidate_pass']}/{result['n']} cases passed "
             f"with {result['regressions']} regressions. The authenticated local experiment report "
@@ -298,7 +319,7 @@ def publish(
                     "head": branch,
                     "base": base,
                     "draft": True,
-                    "title": "Review tested support-agent configuration",
+                    "title": f"Review tested {workload}-agent configuration",
                     "body": body,
                 },
             )

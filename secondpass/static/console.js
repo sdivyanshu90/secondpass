@@ -53,7 +53,12 @@ async function overview() {
       num(count) + " " + mode + (count === 1 ? " execution" : " executions"),
   );
   return [
-    heading("Overview", [project.name, ...executionModes].join(" · ")),
+    heading(
+      "Overview",
+      [project.name, project.workload + " workload", ...executionModes].join(
+        " · ",
+      ),
+    ),
     metrics([
       ["Traces", num(data.traces)],
       ["Sessions", num(data.sessions)],
@@ -299,7 +304,10 @@ async function settings(refresh) {
       await refresh("Settings saved.");
     }
   });
-  return [heading("Settings", data.id), box(form)];
+  return [
+    heading("Settings", data.id + " · " + data.workload + " workload"),
+    box(form),
+  ];
 }
 
 function contents(page, id, params, refresh) {

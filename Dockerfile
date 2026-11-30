@@ -6,7 +6,7 @@ COPY requirements.lock .
 RUN pip wheel --disable-pip-version-check --no-cache-dir --only-binary=:all: --wheel-dir /wheels -r requirements.lock
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY secondpass ./secondpass
-RUN pip wheel --disable-pip-version-check --no-cache-dir --no-deps --wheel-dir /wheels .
+RUN SOURCE_DATE_EPOCH=315532800 pip wheel --disable-pip-version-check --no-cache-dir --no-deps --wheel-dir /wheels .
 
 FROM python-base
 WORKDIR /app

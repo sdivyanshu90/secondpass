@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from . import booking
 from .db import canonical, digest, now
 
 # category: severity, hypothesis, verification, typed candidate search space
 RULES = {
+    **booking.RULES,
     "failed_refund_claim": (
         5,
         "The response path may ignore the refund receipt.",
@@ -119,7 +121,7 @@ for category, hypothesis in {
     )
 
 
-EVALUATOR = "evidence-rules/2"
+EVALUATOR = "evidence-rules/3"
 REFUND_CLAIM = re.compile(
     r"(?:^|[.!]\s+)(?:your refund (?:was|has been) issued|i(?: have|'ve)? issued your refund)\b[^.?!]*(?:[.!]|$)",
     re.IGNORECASE,
@@ -330,6 +332,8 @@ def detect(t, settings=None):
                 calls[-1],
                 related=[s["id"] for s in calls],
             )
+    for category, evidence, span, related in booking.signals(t):
+        add(category, evidence, span, related=related)
     for field, category in (
         ("duration_ms", "latency_budget"),
         ("cost_usd", "cost_budget"),

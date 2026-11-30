@@ -8,9 +8,11 @@ from collections.abc import Callable
 
 from pydantic import BaseModel, ValidationError
 
+from .db import project_workload
 from .intelligence import EVALUATOR, RULES, detect
 from .schema import Trace
 from .support import run, score
+from .workloads import case_workload, fixtures
 
 
 def final_answer(trace: Trace):
@@ -125,6 +127,11 @@ def fixture_detector_report(db, project, dataset):
     ).fetchone()
     if stored is None:
         raise KeyError("Dataset")
+    workload = project_workload(db, project)
+    run_case, score_case = run, score
+    if workload != "support":
+        module = fixtures(workload)
+        run_case, score_case = module.run, module.score
     settings = json.loads(
         db.execute("SELECT settings FROM projects WHERE id=?", (project,)).fetchone()[0]
     )
@@ -138,9 +145,11 @@ def fixture_detector_report(db, project, dataset):
     for case in json.loads(stored[0]):
         if case["partition"] not in ("train", "dev"):
             continue
-        trace = Trace.model_validate(run(case, baseline))
+        if case_workload(case) != workload:
+            raise ValueError("Dataset workload differs from the project")
+        trace = Trace.model_validate(run_case(case, baseline))
         findings, verdict = detector_assessment(trace, settings)
-        assessments.append((verdict, not score(trace.model_dump(), case)["passed"]))
+        assessments.append((verdict, not score_case(trace.model_dump(), case)["passed"]))
         label = case.get("label")
         if isinstance(label, str) and label in RULES:
             positives[label] += 1
@@ -149,6 +158,7 @@ def fixture_detector_report(db, project, dataset):
             unlabeled += 1
     return {
         "dataset": dataset,
+        "workload": workload,
         "mode": "simulated fixture replay",
         "partitions": ["train", "dev"],
         "baseline_version": 1,

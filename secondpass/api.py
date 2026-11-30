@@ -20,9 +20,19 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError, field_validator
 
-from . import evaluation, otlp
+from . import __version__, evaluation, otlp
 from .clusters import issue_detail, issue_list, merge_clusters, split_cluster
-from .db import ROOT, audit, canonical, connection, database, digest, migrate, now
+from .db import (
+    ROOT,
+    audit,
+    canonical,
+    connection,
+    database,
+    digest,
+    migrate,
+    now,
+    project_workload,
+)
 from .evaluators import fixture_detector_report
 from .intelligence import RULES
 from .jobs import schedule
@@ -37,6 +47,7 @@ from .store import (
     save,
     training_row,
 )
+from .workloads import case_workload
 
 
 class Limits:
@@ -203,6 +214,42 @@ def prune(db, project=None):
     return deleted
 
 
+def project_snapshots(db, project):
+    history = evaluation.final_history(db, project)
+    rows = db.execute(
+        "SELECT id,created,body FROM datasets WHERE project=? ORDER BY created DESC,id",
+        (project,),
+    )
+    for row in rows:
+        cases = json.loads(row["body"])
+        yield (
+            {
+                "id": row["id"],
+                "created": row["created"],
+                "workload": case_workload(cases[0]),
+                "final_unavailable_reason": evaluation.final_unavailability(
+                    db, project, row["id"], cases, history=history
+                ),
+            },
+            cases,
+        )
+
+
+def evaluation_options(db, project, issue):
+    workload = project_workload(db, project)
+    supported = not issue["merged_into"] and evaluation.can_optimize(workload, issue)
+    snapshots = []
+    if supported:
+        for metadata, cases in project_snapshots(db, project):
+            if (
+                metadata["workload"] == workload
+                and not metadata["final_unavailable_reason"]
+                and evaluation.target_training(cases, issue)
+            ):
+                snapshots.append(metadata)
+    return {"workload": workload, "supported": supported, "snapshots": snapshots}
+
+
 def create_app(path=None):
     path = Path(path or database())
 
@@ -238,7 +285,7 @@ def create_app(path=None):
 
     app = FastAPI(
         title="Second Pass",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -351,6 +398,7 @@ def create_app(path=None):
         with connection(path) as db:
             row = dict(db.execute("SELECT * FROM projects WHERE id=?", (p,)).fetchone())
             row["settings"] = json.loads(row["settings"])
+            row["workload"] = project_workload(db, p)
             row["rules"] = list(RULES)
             return row
 
@@ -545,7 +593,9 @@ def create_app(path=None):
     @app.get("/api/issues/{issue}")
     def failure(issue: str, p=review_project):
         with connection(path) as db:
-            return issue_detail(db, p, issue)
+            detail = issue_detail(db, p, issue)
+            detail["evaluation"] = evaluation_options(db, p, detail)
+            return detail
 
     @app.post("/api/issues/{issue}")
     def review(issue: str, data: Review, p=review_project):
@@ -574,17 +624,8 @@ def create_app(path=None):
     def datasets(p=review_project):
         with connection(path) as db:
             return [
-                {
-                    "id": r["id"],
-                    "created": r["created"],
-                    "partitions": Counter(
-                        c["partition"] for c in json.loads(r["body"])
-                    ),
-                }
-                for r in db.execute(
-                    "SELECT * FROM datasets WHERE project=? ORDER BY created DESC,id",
-                    (p,),
-                )
+                metadata | {"partitions": Counter(case["partition"] for case in cases)}
+                for metadata, cases in project_snapshots(db, p)
             ]
 
     @app.get("/api/datasets/{dataset}/detectors")
@@ -641,8 +682,10 @@ def create_app(path=None):
             return [
                 dict(r)
                 for r in db.execute(
-                    "SELECT id,cluster,baseline,status,created,dataset,json_extract(report,'$.mode') mode FROM experiments WHERE project=? ORDER BY created DESC,id",
-                    (p,),
+                    """SELECT id,cluster,baseline,status,created,dataset,json_extract(report,'$.mode') mode,
+                              coalesce(json_extract(report,'$.workload'),?) workload
+                       FROM experiments WHERE project=? ORDER BY created DESC,id""",
+                    (project_workload(db, p), p),
                 )
             ]
 
@@ -652,7 +695,10 @@ def create_app(path=None):
         ).fetchone()
         if not row:
             raise KeyError("Experiment")
-        return dict(row) | {"report": json.loads(row["report"])}
+        report = json.loads(row["report"])
+        if "workload" not in report:
+            report["workload"] = project_workload(db, p)
+        return dict(row) | {"report": report}
 
     @app.get("/api/experiments/{key}")
     def report(key: str, p=review_project):

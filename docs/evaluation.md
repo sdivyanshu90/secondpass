@@ -1,6 +1,6 @@
 # Evaluation and improvement review
 
-The local experiment starts with a reviewed failure and produces a versioned change to the fictional support agent. It runs each candidate against a fresh in-memory shop. The independent outcomes are the reviewed answers, expected tool sequences and refund outcomes in the snapshot. The report identifies this mode as **simulated fixture replay**.
+The local experiment starts with a reviewed failure and produces a versioned policy change to the project's agent. Each candidate runs against fresh fixture state. The snapshot supplies the expected answers, tool sequences and business effects. The report identifies this mode as **simulated fixture replay**.
 
 ## Run a fixture experiment
 
@@ -11,6 +11,8 @@ The local experiment starts with a reviewed failure and produces a versioned cha
 5. Download the patch. In a checkout with the corresponding baseline, run `git apply --check agent.patch` and `git apply agent.patch`. To revert an applied patch, run `git apply -R agent.patch`.
 
 Approval records a version in the workspace. Applying a patch and deploying it are separate operator actions. The same workflow is available through the project-scoped review API.
+
+To evaluate reservations, start `secondpass demo --workload booking`, review **failed booking claim**, and follow the same workflow. Booking uses its own policy, evaluation checks and patch destination. Room identities, sessions and equivalent inputs stay in their assigned partitions. A room-booking project accepts booking datasets. Existing commerce projects retain their datasets and approved versions after migration. [Booking cases](../secondpass/fixtures/booking-cases.json) · [Booking benchmark](booking-benchmark.md)
 
 | Action | Method and path | Body |
 | --- | --- | --- |
@@ -25,7 +27,7 @@ Approval records a version in the workspace. Applying a patch and deploying it a
 
 Import a reviewed JSON array with `secondpass --db PATH dataset PROJECT CASES.json`. A snapshot contains 3–300 cases across all three partitions. The bundled file provides an executable example with one successful and five failing baseline cases per partition. [Bundled labeled cases](../secondpass/fixtures/cases.json)
 
-Each row describes one support turn.
+This example describes one commerce turn.
 
 ```json
 {

@@ -9,10 +9,26 @@ from itertools import product
 from statistics import mean
 from unicodedata import normalize
 
-from .db import audit, canonical, digest, now, uid
+from .db import audit, canonical, digest, now, project_workload, uid
 from .intelligence import RULES, detect
 from .schema import private_id, redact
-from .support import EVALUATOR_VERSION, REFUND_WINDOW_DAYS, REPLIES, run, score
+from .support import REFUND_WINDOW_DAYS, REPLIES, run, score
+from .workloads import AGENTS, ARTIFACT_PATHS, ENTITY_FIELDS, case_workload, fixtures
+
+_SUPPORTED_TARGETS = {
+    "support": {
+        "failed_refund_claim",
+        "policy_violation",
+        "repeated_tool",
+        "missing_information",
+        "unsupported_delivery",
+    },
+    "booking": {
+        "failed_booking_claim",
+        "room_capacity_violation",
+        "unrequested_booking",
+    },
+}
 
 
 def fingerprint(question):
@@ -20,24 +36,29 @@ def fingerprint(question):
 
 
 def _case_keys(row):
+    workload = case_workload(row)
+    entity = ENTITY_FIELDS[workload]
+    value = row["world"][entity]
+    if workload == "booking":
+        value = fixtures(workload).room_key(value)
+        if value is None:
+            raise ValueError("Invalid booking room identifier")
     return (
         ("case", private_id(row["id"])),
         ("group", private_id(row["group"])),
-        ("order", private_id(row["world"]["order"])),
+        (entity, private_id(value)),
         ("input", fingerprint(redact(row["input"]))),
     )
 
 
-def _reviewed_case(row):
+def _reviewed_case(row, workload):
     fields = {"id", "group", "partition", "input", "world", "expected", "intent"}
     if not isinstance(row, dict) or not fields <= row.keys():
         raise ValueError("Incomplete case")
-    if row["partition"] not in ("train", "dev", "test") or row["intent"] not in (
-        "refund",
-        "lookup",
-        "shipment",
-    ):
-        raise ValueError("Unknown partition or intent")
+    if case_workload(row) != workload:
+        raise ValueError("Dataset workload must match the project workload")
+    if row["partition"] not in ("train", "dev", "test"):
+        raise ValueError("Unknown partition")
     for key, limit in (("id", 128), ("group", 128), ("input", 16000)):
         if (
             not isinstance(row[key], str)
@@ -48,6 +69,17 @@ def _reviewed_case(row):
     label = row.get("label")
     if label is not None and (not isinstance(label, str) or label not in RULES):
         raise ValueError("Unknown failure label")
+    row = redact(row) | {"id": private_id(row["id"]), "group": private_id(row["group"])}
+    if workload == "support":
+        _validate_support_case(row)
+    else:
+        fixtures(workload).validate_case(row)
+    return row
+
+
+def _validate_support_case(row):
+    if row["intent"] not in ("refund", "lookup", "shipment"):
+        raise ValueError("Unknown support intent")
     world, expected = row["world"], row["expected"]
     if (
         not isinstance(world, dict)
@@ -72,21 +104,21 @@ def _reviewed_case(row):
         or not all(t in known_tools for t in expected["tools"])
     ):
         raise ValueError("Invalid reviewed expectation")
-    return redact(row) | {
-        "id": private_id(row["id"]),
-        "group": private_id(row["group"]),
-    }
 
 
 def check_partitions(db, project, rows):
+    workload = project_workload(db, project)
+    entity = ENTITY_FIELDS[workload]
     assignments = {}
     for row in rows:
+        if case_workload(row) != workload:
+            raise ValueError("Dataset workload must match the project workload")
         for key in _case_keys(row):
             if key in assignments and (
-                key[0] not in ("group", "order") or assignments[key] != row["partition"]
+                key[0] not in ("group", entity) or assignments[key] != row["partition"]
             ):
                 raise ValueError(
-                    "Duplicate example or session or order crossing partitions"
+                    f"Duplicate example or session or {entity} crossing partitions"
                 )
             assignments[key] = row["partition"]
     if set(assignments.values()) != {"train", "dev", "test"}:
@@ -99,7 +131,7 @@ def check_partitions(db, project, rows):
                 for k in _case_keys(old)
             ):
                 raise ValueError(
-                    "An existing snapshot assigns this case, input, session or order to a different partition"
+                    f"An existing snapshot assigns this case, input, session or {entity} to a different partition"
                 )
 
 
@@ -108,15 +140,19 @@ def snapshot(db, project, rows):
 
     if not isinstance(rows, list) or not 3 <= len(rows) <= 300:
         raise ValueError("Dataset requires 3 to 300 labeled cases")
-    rows = [_reviewed_case(row) for row in rows]
+    workload = project_workload(db, project)
+    rows = [_reviewed_case(row, workload) for row in rows]
     check_partitions(db, project, rows)
     protected = protected_examples(rows)
     grants = db.execute(
-        """SELECT t.body FROM traces t JOIN training a ON (t.project,t.id)=(a.project,a.trace)
+        """SELECT t.body,a.target FROM traces t JOIN training a ON (t.project,t.id)=(a.project,a.trace)
            WHERE t.project=?""",
         (project,),
     )
-    if any(training_overlaps(json.loads(body), *protected) for (body,) in grants):
+    if any(
+        training_overlaps(json.loads(body), *protected, target=target)
+        for body, target in grants
+    ):
         raise ValueError("Protected partition overlaps an approved training input")
 
     body = canonical(sorted(rows, key=lambda r: r["id"]))
@@ -142,18 +178,29 @@ def case_identity(row):
         "group": row["group"],
         "intent": row["intent"],
         "label": row.get("label"),
+        "workload": case_workload(row),
     }
 
 
 def evaluate(config, rows):
+    rows = list(rows)
+    if not rows:
+        return []
+    workload = case_workload(rows[0])
+    if any(case_workload(row) != workload for row in rows):
+        raise ValueError("Paired evaluation requires one fixture workload")
+    runner, scorer = run, score
+    if workload != "support":
+        module = fixtures(workload)
+        runner, scorer = module.run, module.score
     results = []
     for row in rows:
-        trace = run(row, config)
+        trace = runner(row, config)
         results.append(
             {
                 **case_identity(row),
                 "signals": observed_signals(trace),
-                **score(trace, row),
+                **scorer(trace, row),
                 "latency_ms": trace["duration_ms"],
             }
         )
@@ -163,6 +210,8 @@ def evaluate(config, rows):
 def _paired(base, trial):
     if not base or len(base) != len(trial):
         raise ValueError("Paired evaluation requires matching examples")
+    if len({case_workload(r) for rows in (base, trial) for r in rows}) != 1:
+        raise ValueError("Paired evaluation requires one fixture workload")
     if all("case" not in row for rows in (base, trial) for row in rows):
         # Older positional summaries can still be inspected, but cannot certify a candidate.
         return list(zip(base, trial, strict=True)), False
@@ -211,6 +260,9 @@ def compare(base, trial, *, require_improvement=True, require_baseline_success=T
         "delivery_claim_supported",
         "tool_arguments",
     }
+    workload = case_workload(base[0])
+    if workload != "support":
+        policy_checks = fixtures(workload).POLICY_CHECKS
     policy_regressions = 0
     check_regressions = {}
     for b, t in pairs:
@@ -260,13 +312,15 @@ def compare(base, trial, *, require_improvement=True, require_baseline_success=T
     }
 
 
-def patch(base, candidate):
+def patch(base, candidate, workload="support"):
     def lines(value):
         return (json.dumps(value, indent=2, sort_keys=True) + "\n").splitlines(
             keepends=True
         )
 
-    name = "examples/customer-support/agent.json"
+    if not isinstance(workload, str) or workload not in ARTIFACT_PATHS:
+        raise ValueError("Unknown fixture workload")
+    name = ARTIFACT_PATHS[workload]
     return "".join(
         difflib.unified_diff(lines(base), lines(candidate), "a/" + name, "b/" + name)
     )
@@ -275,6 +329,7 @@ def patch(base, candidate):
 def source_evidence(db, project, issue, target, training, held_out):
     from .store import protected_examples, training_overlaps
 
+    agent = AGENTS[project_workload(db, project)]
     protected_groups, protected_inputs = protected_examples(held_out)
     for (body,) in db.execute("SELECT body FROM datasets WHERE project=?", (project,)):
         groups, inputs = protected_examples(
@@ -292,10 +347,13 @@ def source_evidence(db, project, issue, target, training, held_out):
     for finding_body, trace_body in rows:
         finding, trace = json.loads(finding_body), json.loads(trace_body)
         if (
-            finding["category"] != target["category"]
+            trace["agent"] != agent
+            or finding["category"] != target["category"]
             or finding["tool"] != target["tool"]
             or trace["intent"] != target["intent"]
-            or training_overlaps(trace, protected_groups, protected_inputs)
+            or training_overlaps(
+                trace, protected_groups, protected_inputs, target=finding["evidence"]
+            )
         ):
             continue
         matched = {
@@ -347,15 +405,37 @@ def target_comparison(base, trial, target, *, require_baseline_success=True):
     return metrics
 
 
+def can_optimize(workload, cluster):
+    return bool(
+        cluster
+        and workload in AGENTS
+        and cluster["agent"] == AGENTS[workload]
+        and cluster["category"] in _SUPPORTED_TARGETS[workload]
+        and RULES[cluster["category"]][3]
+    )
+
+
+def target_training(rows, target):
+    return [
+        r
+        for r in rows
+        if r["partition"] == "train"
+        and r.get("label") == target["category"]
+        and r["intent"] == target["intent"]
+    ]
+
+
 def launch(db, project, issue, dataset, budget):
     cluster = db.execute(
         "SELECT * FROM clusters WHERE project=? AND id=?", (project, issue)
     ).fetchone()
     if not cluster or cluster["status"] != "reviewed":
         raise ValueError("Review the issue before launching an experiment")
-    space = RULES[cluster["category"]][3]
-    if cluster["agent"] != "support-fixture" or not space:
+    workload = project_workload(db, project)
+    if not can_optimize(workload, cluster):
         raise ValueError("This issue requires a workload-specific runner")
+    module = fixtures(workload)
+    space = RULES[cluster["category"]][3]
     if db.execute(
         "SELECT 1 FROM final_checks WHERE project=? AND dataset=?", (project, dataset)
     ).fetchone():
@@ -368,13 +448,7 @@ def launch(db, project, issue, dataset, budget):
     rows = json.loads(data[0])
     check_partitions(db, project, rows)
     target = {key: cluster[key] for key in ("category", "intent", "tool")}
-    train = [
-        r
-        for r in rows
-        if r["partition"] == "train"
-        and r.get("label") == target["category"]
-        and r["intent"] == target["intent"]
-    ]
+    train = target_training(rows, target)
     dev = [r for r in rows if r["partition"] == "dev"]
     # Test keys are used only to exclude source evidence and reserve the execution budget.
     held_out = [r for r in rows if r["partition"] == "test"]
@@ -415,8 +489,11 @@ def launch(db, project, issue, dataset, budget):
             )
         if training["regressions"] or training["policy_regressions"]:
             metrics["gate_reasons"].append("Candidate regressed on a training case")
-        window = config["refund_window_days"]
-        if window != base["refund_window_days"] and window != REFUND_WINDOW_DAYS:
+        if (
+            workload == "support"
+            and config["refund_window_days"] != base["refund_window_days"]
+            and config["refund_window_days"] != REFUND_WINDOW_DAYS
+        ):
             metrics["gate_reasons"].append(
                 f"Changed refund window must match the shop's {REFUND_WINDOW_DAYS}-day policy"
             )
@@ -444,10 +521,14 @@ def launch(db, project, issue, dataset, budget):
     status = "locked" if best["metrics"]["passes_gate"] else "failed"
     report = {
         "mode": "simulated fixture replay",
-        "runner": "support-simulator-v1",
+        "workload": workload,
+        "artifact_path": ARTIFACT_PATHS[workload],
+        "runner": "support-simulator-v1"
+        if workload == "support"
+        else module.RUNNER_VERSION,
         "optimizer": "bounded-grid/2",
         "optimizer_configuration": {"search_space": space, "repeats": 1},
-        "evaluator": EVALUATOR_VERSION,
+        "evaluator": module.EVALUATOR_VERSION,
         "dataset": dataset,
         "target": target,
         "evidence": evidence,
@@ -464,7 +545,7 @@ def launch(db, project, issue, dataset, budget):
         "budget": budget,
         "executions": development_executions,
         "planned_executions_including_final": required,
-        "diff": patch(base, candidate),
+        "diff": patch(base, candidate, workload),
         "history": [{"status": status, "at": now()}],
         "limitations": (
             "Synthetic fixtures, one deterministic run per case. Latency measures local Python execution. "
@@ -488,6 +569,40 @@ def launch(db, project, issue, dataset, budget):
     return exp
 
 
+def final_history(db, project):
+    """Return consumed snapshots and identities for one project's list or reservation."""
+    datasets, keys = set(), set()
+    history = db.execute(
+        """SELECT f.dataset,d.body FROM final_checks f JOIN datasets d
+           ON (f.project,f.dataset)=(d.project,d.id) WHERE f.project=?""",
+        (project,),
+    )
+    for dataset, body in history:
+        datasets.add(dataset)
+        keys.update(
+            key
+            for case in json.loads(body)
+            if case["partition"] == "test"
+            for key in _case_keys(case)
+        )
+    return datasets, keys
+
+
+def final_unavailability(db, project, dataset, rows, *, history=None):
+    """Check holdout identities without evaluating cases or consuming the partition."""
+    datasets, keys = final_history(db, project) if history is None else history
+    if dataset in datasets:
+        return "Final partition already consumed"
+    if any(
+        key in keys
+        for case in rows
+        if case["partition"] == "test"
+        for key in _case_keys(case)
+    ):
+        return "Held-out examples overlap a previous final check"
+    return None
+
+
 def reserve_final(db, project, row, experiment):
     if row["project"] != project or row["id"] != experiment:
         raise ValueError("Final check must use the experiment's project and snapshot")
@@ -502,26 +617,9 @@ def reserve_final(db, project, row, experiment):
     rows = json.loads(data[0])
     check_partitions(db, project, rows)
     cases = [r for r in rows if r["partition"] == "test"]
-    if db.execute(
-        "SELECT 1 FROM final_checks WHERE project=? AND dataset=?",
-        (project, row["dataset"]),
-    ).fetchone():
-        raise ValueError("Final partition already consumed")
-    # Snapshot content can evolve; case identities, groups and equivalent requests are still spent.
-    keys = {key for case in cases for key in _case_keys(case)}
-    history = db.execute(
-        """SELECT d.body FROM final_checks f JOIN datasets d ON (f.project,f.dataset)=(d.project,d.id)
-           WHERE f.project=?""",
-        (project,),
-    )
-    for (body,) in history:
-        if any(
-            key in keys
-            for case in json.loads(body)
-            if case["partition"] == "test"
-            for key in _case_keys(case)
-        ):
-            raise ValueError("Held-out examples overlap a previous final check")
+    unavailable = final_unavailability(db, project, row["dataset"], cases)
+    if unavailable:
+        raise ValueError(unavailable)
     db.execute(
         "INSERT INTO final_checks VALUES(?,?,?)", (project, row["dataset"], experiment)
     )
@@ -535,10 +633,13 @@ def decide(db, project, experiment, action):
     if not row:
         raise ValueError("Unknown experiment")
     report = json.loads(row["report"])
+    workload = project_workload(db, project)
+    if action in ("final", "approve") and report.get("workload", "support") != workload:
+        raise ValueError("Experiment workload does not match the project workload")
     if (
         action in ("final", "approve")
         and report["mode"] == "simulated fixture replay"
-        and report["evaluator"] != EVALUATOR_VERSION
+        and report["evaluator"] != fixtures(workload).EVALUATOR_VERSION
     ):
         raise ValueError(
             "This experiment used an older fixture scorer. Start a new experiment."

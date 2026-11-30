@@ -7,9 +7,19 @@ import os
 from pathlib import Path
 from statistics import mean, pvariance
 
-from .db import audit, canonical, connection, database, digest, now, uid
+from .db import (
+    audit,
+    canonical,
+    connection,
+    database,
+    digest,
+    now,
+    project_workload,
+    uid,
+)
 from .evaluation import (
     case_identity,
+    check_partitions,
     compare,
     observed_signals,
     patch,
@@ -163,6 +173,8 @@ def run_study(
     url = validate_endpoint(endpoint)
     exp = uid()
     with connection(path, write=True) as db:
+        if project_workload(db, project) != "support":
+            raise ValueError("Live-model studies require a support project")
         issue = db.execute(
             "SELECT * FROM clusters WHERE project=? AND id=? AND status='reviewed'",
             (project, cluster),
@@ -177,6 +189,7 @@ def run_study(
             raise ValueError(
                 "Only the bundled synthetic dataset is authorized for this provider path"
             )
+        check_partitions(db, project, rows)
         if db.execute(
             "SELECT 1 FROM final_checks WHERE project=? AND dataset=?",
             (project, dataset),
