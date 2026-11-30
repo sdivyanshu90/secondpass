@@ -2,7 +2,10 @@ import argparse
 import json
 from pathlib import Path
 
-from .db import audit, connection, database, insert_project, issue_key, migrate, project_workload
+from .db import (
+    audit, connection, database, insert_project, issue_key, issue_reviewer, migrate,
+    project_workload, revoke_reviewer,
+)
 from .evaluation import snapshot
 from .schema import Trace
 from .store import save
@@ -66,6 +69,14 @@ def main(argv=None):
     key = cmds.add_parser("rotate-key")
     key.add_argument("project")
     key.add_argument("scope", choices=["ingest", "review"])
+    reviewers = cmds.add_parser("reviewers", help="List a project's named reviewers")
+    reviewers.add_argument("project")
+    issue = cmds.add_parser("issue-reviewer", help="Issue an individual review credential")
+    issue.add_argument("project")
+    issue.add_argument("name")
+    revoke = cmds.add_parser("revoke-reviewer", help="Revoke an individual review credential")
+    revoke.add_argument("project")
+    revoke.add_argument("reviewer")
     artifact = cmds.add_parser(
         "artifact",
         help="Print the approved project configuration for an artifact version",
@@ -129,6 +140,26 @@ def main(argv=None):
             token = issue_key(db, args.project, args.scope)
             audit(db, args.project, "credential.rotated", args.scope)
         print(token)
+    elif args.cmd in ("issue-reviewer", "revoke-reviewer", "reviewers"):
+        try:
+            with connection(args.db, write=args.cmd != "reviewers") as db:
+                if args.cmd == "issue-reviewer":
+                    result = issue_reviewer(db, args.project, args.name)
+                elif args.cmd == "revoke-reviewer":
+                    revoke_reviewer(db, args.project, args.reviewer)
+                    result = {"revoked": args.reviewer}
+                else:
+                    project_workload(db, args.project)
+                    result = [
+                        dict(row) for row in db.execute(
+                            """SELECT id,name,revoked_at FROM reviewers
+                               WHERE project=? ORDER BY name,id""",
+                            (args.project,),
+                        )
+                    ]
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
     elif args.cmd == "artifact":
         with connection(args.db) as db:
             row = db.execute(

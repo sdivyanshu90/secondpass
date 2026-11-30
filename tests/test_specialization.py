@@ -1,11 +1,17 @@
 """HTTP contract tests use a scripted loopback server. Only the optional LoRA test executes a model."""
 
+import asyncio
 import json
+import os
+import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Thread
+from threading import Event, Thread
 
+import httpx
 import pytest
 
+from secondpass.api import create_app
 from secondpass.db import canonical, connection
 from secondpass.evaluation import decide, launch, snapshot
 from secondpass.providers import judge
@@ -172,6 +178,8 @@ def test_scripted_http_model_study_registry_quality_gates_and_review(
         == 48
     )
     assert report["mode"] == "live-model fixture replay"
+    assert report["final"]["oracle"] == "shared-development-scorer"
+    assert report["final"]["independent_oracle"] is False
     assert report["evaluator"] == EVALUATOR_VERSION
     assert report["training_cases"] == []
     assert report["models"]["candidate"]["parameters"] == 30000
@@ -279,6 +287,70 @@ def test_scripted_http_prompt_study_locks_before_final_and_preserves_interrupted
     with pytest.raises(ValueError, match="already consumed"):
         run_study(**args)
     assert len(scripted_server.requests) == 13
+
+
+@pytest.mark.parametrize(("request_number", "phase"), [(1, "running"), (13, "final-running")])
+def test_study_startup_preserves_live_cli_and_recovers_killed_cli(
+    workspace, scripted_server, request_number, phase
+):
+    args = study_args(workspace, scripted_server)
+    called = Event()
+    respond = Event()
+    original = scripted_server.respond
+
+    def pause_request(body):
+        if len(scripted_server.requests) == request_number:
+            called.set()
+            respond.wait(15)
+        return original(body)
+
+    scripted_server.respond = pause_request
+    child = subprocess.Popen(
+        [
+            sys.executable, "-m", "secondpass.study",
+            args["project"], args["cluster"], args["dataset"],
+            "--db", str(workspace.path), "--call-budget", "24",
+        ],
+        env=os.environ | {
+            "MODEL_BASE_URL": args["endpoint"], "MODEL_ID": args["model"], "MODEL_API_KEY": "",
+        },
+    )
+    headers = {"Authorization": "Bearer " + workspace.keys["review"]}
+
+    async def after_startup(*paths):
+        app = create_app(workspace.path)
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://workbench", headers=headers,
+        ) as client:
+            return [(await client.get(path)).raise_for_status().json() for path in paths]
+
+    try:
+        assert called.wait(8)
+        ((study,),) = asyncio.run(after_startup("/api/experiments"))
+        assert study["status"] == phase
+        child.kill()
+        child.wait(timeout=5)
+    finally:
+        respond.set()
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+
+    for _ in range(2):
+        result, datasets = asyncio.run(
+            after_startup("/api/experiments/" + study["id"], "/api/datasets")
+        )
+        assert result["status"] == "interrupted"
+        assert result["report"]["interruption"] == "process_exit"
+        assert result["report"]["attempted_calls"] == request_number
+        assert result["report"]["history"][-1]["status"] == "interrupted"
+        (dataset,) = datasets
+        assert bool(dataset["final_unavailable_reason"]) == (phase == "final-running")
+    with connection(workspace.path) as db:
+        assert db.execute(
+            "SELECT count(*) FROM audit WHERE project=? AND action='study.interrupted'",
+            (args["project"],),
+        ).fetchone()[0] == 1
 
 
 def test_provider_validates_configuration_before_persistence_and_minimizes_transcript(

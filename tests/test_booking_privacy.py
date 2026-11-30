@@ -230,3 +230,27 @@ def test_unrelated_rooms_and_other_workloads_remain_eligible(projects):
         assert {r["source_trace"] for r in export_training(db, first)} == {
             t.id for t in traces
         }
+
+
+def test_room_mentioned_only_in_a_holdout_is_protected(projects):
+    path, first, _ = projects
+    rows = fixtures("booking").cases()
+    held_out = next(row for row in rows if row["id"] == "booking-307")
+    assert "ROOM-9307" in held_out["input"] and held_out["world"]["room"] != "ROOM-9307"
+    with connection(path, write=True) as db:
+        version = snapshot(db, first, rows)
+        trace = booking_trace(
+            messages=[
+                {"role": "user", "content": "Could you check availability of room-9307?"},
+                {"role": "assistant", "content": "I checked the calendar."},
+            ]
+        )
+        save(db, first, trace)
+        with pytest.raises(ValueError, match="protected evaluation partition"):
+            training_row(db, first, trace.id, "", "reviewed")
+
+        train = case_from(rows, "train")
+        train["input"] = "Please book room-9307 for 3 people."
+        with pytest.raises(ValueError, match="room crossing partitions"):
+            snapshot(db, first, rows)
+        assert [row[0] for row in db.execute("SELECT id FROM datasets")] == [version]

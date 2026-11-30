@@ -22,6 +22,8 @@ export const percent = (value) =>
         maximumFractionDigits: 1,
       });
 export const route = (page, id) => page + "/" + encodeURIComponent(id);
+export const findingWeight = (finding) =>
+  num(finding.policy_weight ?? (finding.method === "model-judge" ? 0.7 : finding.confidence));
 
 // Telemetry, evidence and externally supplied labels are always inserted as text.
 export function el(tag, attrs = {}, ...children) {

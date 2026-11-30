@@ -39,7 +39,7 @@ function statusMessage(experiment) {
     case "final-running":
       return "The candidate is locked. The held-out study is running.";
     case "locked":
-      return "The development gate passed. The candidate is locked for an independent final check.";
+      return "The development gate passed. The candidate is locked for the held-out check.";
     case "pending":
       return "The held-out gate passed. A reviewer can now approve or reject this candidate.";
     case "approved":
@@ -55,6 +55,10 @@ function statusMessage(experiment) {
         " gate failed. Review the paired results below."
       );
     case "interrupted":
+      if (report.interruption === "process_exit")
+        return report.history?.some(({ status }) => status === "final-running")
+          ? "The study process exited during the final check. The held-out cases remain consumed."
+          : "The study process exited during development.";
       return "The study stopped before it finished. Check the operator’s study log for the cause.";
     default:
       return nice(experiment.status);
@@ -187,6 +191,10 @@ export async function experimentDetail(id, refresh) {
       controls,
     ),
     section("Paired evaluation"),
+    (report.final || experiment.status === "locked") &&
+    report.final?.independent_oracle !== true
+      ? el("p", { class: "section-note" }, "The final check uses held-out cases with the development scorer.")
+      : null,
     table(
       [
         "Partition",

@@ -321,6 +321,36 @@ def test_rate_limit_and_chunk_limits_before_body_processing():
     assert reply[0]["status"] == 429 and not received
 
 
+def test_unauthenticated_api_request_is_rejected_before_reading_its_body():
+    import asyncio
+    from secondpass.api import Limits
+
+    def lookup(_):
+        return None
+
+    async def forbidden(*_):
+        raise AssertionError("Unauthenticated request reached the body reader or route")
+
+    async def request(headers):
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await Limits(forbidden, authenticate=lookup)(
+            {"type": "http", "path": "/api/traces", "headers": headers},
+            forbidden,
+            send,
+        )
+        return sent[0]
+
+    for headers in ([], [(b"authorization", b"Bearer invalid")]):
+        response = asyncio.run(request(headers))
+        assert response["status"] == 401
+        assert (b"www-authenticate", b"Bearer") in response["headers"]
+        assert (b"cache-control", b"no-store") in response["headers"]
+
+
 def test_upgrade_preserves_existing_project_and_trace(tmp_path):
     import sqlite3
     from secondpass.db import ROOT

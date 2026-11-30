@@ -10,7 +10,7 @@ from .db import (
 from .evaluation import can_optimize, launch, require_available_final, target_training
 
 
-def schedule(db, project, cluster, dataset, interval_seconds, budget=1000):
+def schedule(db, project, cluster, dataset, interval_seconds, budget=1000, *, actor=None):
     if type(interval_seconds) is not int or not 60 <= interval_seconds <= 365 * 86400:
         raise ValueError("Interval must be between one minute and one year")
     if type(budget) is not int or not 1 <= budget <= 10000:
@@ -38,7 +38,7 @@ def schedule(db, project, cluster, dataset, interval_seconds, budget=1000):
                   VALUES(?,?,?,?,?,?,?)""",
         (project, key, cluster, dataset, interval_seconds, budget, now()),
     )
-    audit(db, project, "schedule.created", key)
+    audit(db, project, "schedule.created", key, actor=actor)
     return key
 
 

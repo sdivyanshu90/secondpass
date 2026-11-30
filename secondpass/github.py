@@ -307,8 +307,9 @@ def publish(
             f"Approved Second Pass experiment `{experiment}` for cluster `{row['cluster']}`. "
             f"Artifact `{artifact_path}` v{row['baseline']} to v{report['approved_version']}. "
             f"Base `{tip}`, candidate `{head}`.\n\n"
-            f"On the independent {report['mode']}, {result['candidate_pass']}/{result['n']} cases passed "
-            f"with {result['regressions']} regressions. The authenticated local experiment report "
+            f"On the held-out cases ({report['mode']}), {result['candidate_pass']}/{result['n']} passed "
+            f"with {result['regressions']} regressions. The final check uses the development scorer. "
+            "The authenticated local experiment report "
             "contains the per-case evidence, timings and limitations. Repository review is required."
         )
         try:

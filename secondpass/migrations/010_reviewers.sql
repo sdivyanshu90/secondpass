@@ -1,0 +1,6 @@
+CREATE TABLE reviewers (
+ project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ id TEXT NOT NULL, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE,
+ revoked_at INTEGER, PRIMARY KEY(project,id)
+);
+ALTER TABLE audit ADD COLUMN actor TEXT;

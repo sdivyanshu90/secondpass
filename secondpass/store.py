@@ -9,7 +9,7 @@ from .evaluation import fingerprint
 from .intelligence import RULES, cluster_key, detect
 from .schema import private_id, redact
 from .support import ORDER_ID
-from .workloads import AGENTS, ENTITY_FIELDS, case_workload, fixtures
+from .workloads import AGENTS, ENTITY_FIELDS, case_entities, case_workload, fixtures
 
 __all__ = (
     "Conflict",
@@ -177,10 +177,9 @@ def protected_examples(rows):
                 identities.update(((kind, value), (kind, private_id(value))))
             workload = case_workload(case)
             field = ENTITY_FIELDS[workload]
-            entity = case["world"][field]
-            if workload == "booking":
-                entity = fixtures(workload).room_key(entity)
-            identities.add((f"{workload}-{field}", entity))
+            identities.update(
+                (f"{workload}-{field}", entity) for entity in case_entities(case, workload)
+            )
             inputs.update(
                 (fingerprint(case["input"]), fingerprint(redact(case["input"])))
             )
@@ -296,7 +295,7 @@ def requires_training_correction(db, project, trace):
     return _needs_correction(trace, row[0])
 
 
-def training_row(db, project, trace_id, target, license):
+def training_row(db, project, trace_id, target, license, *, actor=None):
     row = db.execute(
         f"SELECT t.body, {_HAS_TRAINING_FAILURE} FROM traces t WHERE t.project=? AND t.id=?",
         (project, trace_id),
@@ -311,15 +310,15 @@ def training_row(db, project, trace_id, target, license):
         "INSERT OR REPLACE INTO training VALUES(?,?,?,?)",
         (project, trace_id, target, redact(license.strip())),
     )
-    audit(db, project, "training.consent", trace_id)
+    audit(db, project, "training.consent", trace_id, actor=actor)
 
 
-def revoke_training(db, project, trace_id):
+def revoke_training(db, project, trace_id, *, actor=None):
     if not db.execute(
         "DELETE FROM training WHERE project=? AND trace=?", (project, trace_id)
     ).rowcount:
         raise KeyError("Training grant")
-    audit(db, project, "training.revoked", trace_id)
+    audit(db, project, "training.revoked", trace_id, actor=actor)
     return True
 
 
@@ -366,7 +365,8 @@ def annotation_finding(t, row):
         "span": row["span"],
         "trace": t["id"],
         "tool": span["name"] if span else "",
-        "confidence": 1.0,
+        "policy_weight": 1.0,
+        "confidence": None,
         "method": "human-annotation",
         "evaluator": "reviewer/" + row["reviewer"],
         "timestamp": row["created"],
@@ -374,7 +374,7 @@ def annotation_finding(t, row):
     }
 
 
-def annotate(db, project, trace_id, category, evidence, span, reviewer):
+def annotate(db, project, trace_id, category, evidence, span, reviewer, *, actor=None):
     from .db import uid
 
     row = db.execute(
@@ -385,10 +385,11 @@ def annotate(db, project, trace_id, category, evidence, span, reviewer):
     t = json.loads(row[0])
     if (
         category not in RULES
+        or not reviewer
         or not evidence.strip()
         or (span and span not in {s["id"] for s in t["spans"]})
     ):
-        raise ValueError("Provide a known category, evidence and a valid optional span")
+        raise ValueError("Provide a reviewer, a known category, evidence and a valid optional span")
     annotation = {
         "category": category,
         "span": span,
@@ -412,5 +413,5 @@ def annotate(db, project, trace_id, category, evidence, span, reviewer):
     )
     cluster = record_finding(db, project, t, f)
     db.execute("DELETE FROM training WHERE project=? AND trace=?", (project, trace_id))
-    audit(db, project, "trace.annotated", trace_id)
+    audit(db, project, "trace.annotated", trace_id, actor=actor)
     return cluster

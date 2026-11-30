@@ -2,11 +2,19 @@
 
 ## Deployment and credentials
 
-Second Pass is a single-host workbench. The CLI and Compose port binding default to loopback. If other machines need access, terminate TLS at a trusted reverse proxy, restrict the service port and protect the workspace volume and backups. The database, its write-ahead log and exported files contain readable application data. The host operator controls disk encryption, filesystem permissions and backup retention. A user with write access to the workspace database can administer every project.
+Second Pass is a single-host workbench for a trusted host operator. The CLI and Compose port binding default to loopback. If other machines need access, terminate TLS at a trusted reverse proxy, restrict the service port and protect the workspace volume and backups. The database, its write-ahead log and exported files contain readable application data. The host operator controls disk encryption, filesystem permissions and backup retention. Anyone with write access to the workspace database can administer every project and change the local audit history. Compliance evidence requires an independently controlled audit destination.
 
-Each project issues a high-entropy ingestion key and a separate review key. The workspace stores their SHA-256 digests. Ingestion clients can submit native traces and OTLP spans. Review keys can also read project data, annotate and delete traces, change settings, review candidates and grant or revoke training eligibility. Project ownership comes from the credential on each request. A shared review key represents its holders collectively. Reviewer names on annotations are supplied by those holders. The console keeps its active credential in page memory.
+Each project issues a high-entropy ingestion key and a separate owner review key. The workspace stores SHA-256 digests. Ingestion keys can submit native traces and OTLP spans. The original owner review key retains full project access, including configuration, ingestion, erasure and model registration. Issue individual reviewer keys for people who review findings, run evaluations, approve candidates or manage training grants. Individual keys identify a reviewer in the project and cannot change project settings, ingest or erase traces, or register models. They can read project telemetry and export approved training data. The server derives the annotation author and audit actor from the individual key. The owner key still represents its holders collectively. The console keeps its active credential in page memory.
 
 Rotate a key from the workspace host with `secondpass rotate-key PROJECT_ID ingest` or `secondpass rotate-key PROJECT_ID review`. Rotation invalidates previous keys in that scope. Capture the replacement from the private terminal where the command ran. Treat the output from `init`, `demo` and `demo --seed-only` as secret too.
+
+```sh
+secondpass issue-reviewer PROJECT_ID "Reviewer name"
+secondpass reviewers PROJECT_ID
+secondpass revoke-reviewer PROJECT_ID REVIEWER_ID
+```
+
+The issue command prints the credential once. Listing shows IDs, names and revocation timestamps. Revocation preserves historical attribution and invalidates that individual key. The CLI on the workspace host manages reviewer keys.
 
 ## Collection and redaction
 
@@ -14,7 +22,7 @@ Choose the content to record at the agent boundary. Prefer opaque trace, user, s
 
 The native schema allowlists telemetry fields. Within those fields, message text and structured tool inputs and outputs can still contain sensitive material. The server recursively masks recognized credential fields, common credential strings, private-key blocks, URLs with embedded credentials, sensitive name/value pairs and named private-reasoning fields before storing a trace or deriving detector evidence. Project PII masking defaults on and recognizes email and phone patterns. Sensitive identifiers become deterministic pseudonyms to preserve parent and session links. These patterns can miss account numbers, private names, custom secrets, encoded text and domain-specific identifiers. Pseudonyms can still be correlated. Changing the PII setting affects future ingests. Existing records and copies retain the settings used when they were written.
 
-The OTLP/HTTP receiver accepts uncompressed JSON and binary protobuf. It stages only mapped attributes and uses redacted values when reconciling spans from different requests. Mapped OpenInference tool objects can arrive as JSON strings. Opaque byte attributes, unrecognized attributes, span events and links are discarded. Requests are capped at 512 KiB. Native requests allow 64 traces, each with up to 256 spans. OTLP admits up to 256 spans per request and per assembled trace, with a 512 KiB aggregate limit on normalized span bodies. A conflicting ID or malformed retained field rolls back the batch. The service uses an in-process per-peer request limit. Proxy placement affects which peers share that limit. [OTLP wire conventions](https://opentelemetry.io/docs/specs/otlp/)
+The OTLP/HTTP receiver accepts uncompressed JSON and binary protobuf. It stages only mapped attributes and uses redacted values when reconciling spans from different requests. Mapped OpenInference tool objects can arrive as JSON strings. Opaque byte attributes, unrecognized attributes, span events and links are discarded. The service authenticates protected API and OTLP requests before it reads the body, then enforces the 512 KiB cap. Native requests allow 64 traces, each with up to 256 spans. OTLP admits up to 256 spans per request and per assembled trace, with a 512 KiB aggregate limit on normalized span bodies. A conflicting ID or malformed retained field rolls back the batch. The service uses an in-process per-peer request limit. Proxy placement affects which peers share that limit. [OTLP wire conventions](https://opentelemetry.io/docs/specs/otlp/)
 
 ## Retention and erasure
 

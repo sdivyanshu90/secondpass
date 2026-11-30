@@ -8,9 +8,9 @@ import logging
 import sqlite3
 import time
 from collections import Counter, OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError, field_validator
+from starlette.datastructures import Headers
 
 from . import __version__, evaluation, otlp
 from .clusters import issue_detail, issue_list, merge_clusters, split_cluster
@@ -47,22 +48,39 @@ from .store import (
     save,
     training_row,
 )
+from .study_state import recover_studies
 from .workloads import case_workload
 
 
 class Limits:
     """Limit body sizes even with chunked encoding. Bound per-peer rate state."""
 
-    def __init__(self, app):
+    def __init__(self, app, authenticate=None):
         self.app, self.peers = app, OrderedDict()
+        self.authenticate = authenticate
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
-        async def reject(code, detail):
-            await JSONResponse({"detail": detail}, status_code=code)(
-                scope, receive, send
+        async def headers(message):
+            if message["type"] == "http.response.start":
+                message["headers"].extend(
+                    [
+                        (b"cache-control", b"no-store"),
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"referrer-policy", b"no-referrer"),
+                        (
+                            b"content-security-policy",
+                            b"default-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+                        ),
+                    ]
+                )
+            await send(message)
+
+        async def reject(code, detail, extra_headers=None):
+            await JSONResponse({"detail": detail}, status_code=code, headers=extra_headers)(
+                scope, receive, headers
             )
 
         ip = (scope.get("client") or ("local",))[0]
@@ -74,6 +92,25 @@ class Limits:
             self.peers.popitem(last=False)
         if n > 600:
             return await reject(429, "Request rate exceeded")
+        url_path = scope.get("path", "")
+        root_path = scope.get("root_path", "").rstrip("/")
+        if root_path and url_path.startswith(root_path + "/"):
+            url_path = url_path[len(root_path):]
+        if self.authenticate is not None and (
+            url_path.startswith("/api/") or url_path.rstrip("/") == "/v1/traces"
+        ):
+            scheme, _, token = Headers(scope=scope).get("Authorization", "").partition(" ")
+            identity = None
+            if scheme.lower() == "bearer" and 0 < len(token) < 200:
+                try:
+                    identity = await asyncio.to_thread(self.authenticate, token)
+                except sqlite3.OperationalError:
+                    return await reject(503, "Database operation unavailable")
+            if identity is None:
+                return await reject(
+                    401, "Valid project credential required", {"WWW-Authenticate": "Bearer"}
+                )
+            scope.setdefault("state", {})["project_credential"] = identity
         body = bytearray()
         while True:
             msg = await receive()
@@ -93,21 +130,6 @@ class Limits:
                 return await receive()
             consumed = True
             return {"type": "http.request", "body": bytes(body), "more_body": False}
-
-        async def headers(message):
-            if message["type"] == "http.response.start":
-                message["headers"].extend(
-                    [
-                        (b"cache-control", b"no-store"),
-                        (b"x-content-type-options", b"nosniff"),
-                        (b"referrer-policy", b"no-referrer"),
-                        (
-                            b"content-security-policy",
-                            b"default-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
-                        ),
-                    ]
-                )
-            await send(message)
 
         await self.app(scope, replay, headers)
 
@@ -150,7 +172,14 @@ class Annotation(Record):
     category: Short
     evidence: str = Field(min_length=1, max_length=4000)
     span: str | None = None
-    reviewer: Short
+    reviewer: Short | None = None
+
+
+class Credential(NamedTuple):
+    project: str
+    scope: str
+    actor: str | None
+    name: str | None
 
 
 class Consent(Record):
@@ -253,24 +282,25 @@ def evaluation_options(db, project, issue):
 def create_app(path=None):
     path = Path(path or database())
 
-    def prune_workspace():
+    def maintain_workspace():
         with connection(path, write=True) as db:
+            recover_studies(db, path)
             prune(db)
 
     @asynccontextmanager
     async def lifespan(_):
         migrate(path)
 
-        prune_workspace()
+        maintain_workspace()
 
         async def cleanup():
             while True:
                 await asyncio.sleep(3600)
                 try:
-                    await asyncio.to_thread(prune_workspace)
+                    await asyncio.to_thread(maintain_workspace)
                 except sqlite3.OperationalError:
                     logging.getLogger(__name__).exception(
-                        "Scheduled trace retention failed"
+                        "Scheduled workspace maintenance failed"
                     )
 
         task = asyncio.create_task(cleanup())
@@ -290,7 +320,6 @@ def create_app(path=None):
         docs_url=None,
         redoc_url=None,
     )
-    app.add_middleware(Limits)
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -318,15 +347,25 @@ def create_app(path=None):
 
     bearer_key = Depends(HTTPBearer(auto_error=False))
 
-    def auth(credentials: HTTPAuthorizationCredentials | None = bearer_key):
-        if credentials and len(credentials.credentials) < 200:
-            with connection(path) as db:
-                row = db.execute(
-                    "SELECT project,scope FROM credentials WHERE digest=?",
-                    (digest(credentials.credentials),),
-                ).fetchone()
-                if row:
-                    return tuple(row)
+    def lookup_credential(token):
+        key = digest(token)
+        with connection(path) as db:
+            row = db.execute(
+                """SELECT project,scope,NULL,NULL FROM credentials WHERE digest=?
+                   UNION ALL
+                   SELECT project,'reviewer',id,name FROM reviewers
+                   WHERE digest=? AND revoked_at IS NULL""",
+                (key, key),
+            ).fetchone()
+            return Credential(*row) if row else None
+
+    app.add_middleware(Limits, authenticate=lookup_credential)
+
+    def auth(request: Request, credentials: HTTPAuthorizationCredentials | None = bearer_key):
+        if credentials is not None:
+            identity = getattr(request.state, "project_credential", None)
+            if identity is not None:
+                return identity
         raise HTTPException(
             401,
             "Valid project credential required",
@@ -335,12 +374,42 @@ def create_app(path=None):
 
     authenticated = Depends(auth)
 
-    def reviewer(identity=authenticated):
-        if identity[1] != "review":
+    def require_review(identity=authenticated):
+        if identity.scope not in ("review", "reviewer"):
             raise HTTPException(403, "Review credential required")
-        return identity[0]
+        return identity
+
+    review_identity = Depends(require_review)
+
+    def reviewer(identity=review_identity):
+        return identity.project
 
     review_project = Depends(reviewer)
+
+    def owner(identity=review_identity):
+        if identity.scope != "review":
+            raise HTTPException(403, "Project owner credential required")
+        return identity.project
+
+    owner_project = Depends(owner)
+
+    def ingest_project(identity=authenticated):
+        if identity.scope == "reviewer":
+            raise HTTPException(403, "Ingestion credential required")
+        return identity.project
+
+    ingestion_project = Depends(ingest_project)
+
+    @contextmanager
+    def review_transaction(identity):
+        project, actor = identity.project, identity.actor
+        with connection(path, write=True) as db:
+            if actor is not None and not db.execute(
+                "SELECT 1 FROM reviewers WHERE project=? AND id=? AND revoked_at IS NULL",
+                (project, actor),
+            ).fetchone():
+                raise HTTPException(401, "Review credential revoked")
+            yield db, project, actor
 
     @app.get("/healthz")
     def health():
@@ -349,11 +418,11 @@ def create_app(path=None):
         return {"status": "ok"}
 
     @app.post("/api/traces")
-    def ingest(data: Batch, identity=authenticated):
+    def ingest(data: Batch, p=ingestion_project):
         if any(t.version == "otlp/1" for t in data.traces):
             raise ValueError("Reserved OTLP version")
         with connection(path, write=True) as db:
-            n = sum(save(db, identity[0], t) for t in data.traces)
+            n = sum(save(db, p, t) for t in data.traces)
         return {"accepted": n, "duplicates": len(data.traces) - n}
 
     def store_wire_batch(project, media, body):
@@ -367,7 +436,7 @@ def create_app(path=None):
             otlp.ingest(db, project, data)
 
     @app.post("/v1/traces")
-    async def wire(request: Request, identity=authenticated):
+    async def wire(request: Request, p=ingestion_project):
         media = request.headers.get("content-type", "").split(";")[0]
         if (
             media not in ("application/json", "application/x-protobuf")
@@ -376,7 +445,7 @@ def create_app(path=None):
             raise HTTPException(415, "Use uncompressed OTLP/HTTP JSON or protobuf")
         try:
             await asyncio.to_thread(
-                store_wire_batch, identity[0], media, await request.body()
+                store_wire_batch, p, media, await request.body()
             )
         except Conflict:
             raise
@@ -394,16 +463,21 @@ def create_app(path=None):
         )
 
     @app.get("/api/project")
-    def project(p=review_project):
+    def project(identity=review_identity):
+        p = identity.project
         with connection(path) as db:
             row = dict(db.execute("SELECT * FROM projects WHERE id=?", (p,)).fetchone())
             row["settings"] = json.loads(row["settings"])
             row["workload"] = project_workload(db, p)
             row["rules"] = list(RULES)
+            row["access"] = {
+                "role": "owner" if identity.actor is None else "reviewer",
+                "reviewer": identity.name,
+            }
             return row
 
     @app.put("/api/project")
-    def settings(data: Settings, p=review_project):
+    def settings(data: Settings, p=owner_project):
         if set(data.disabled) - RULES.keys():
             raise ValueError("Unknown detector")
         with connection(path, write=True) as db:
@@ -450,7 +524,10 @@ def create_app(path=None):
             stats["activity"] = [
                 dict(r)
                 for r in db.execute(
-                    "SELECT at,action,subject FROM audit WHERE project=? ORDER BY seq DESC LIMIT 12",
+                    """SELECT a.at,a.action,a.subject,a.actor,r.name AS reviewer
+                       FROM audit a LEFT JOIN reviewers r
+                       ON r.project=a.project AND r.id=a.actor
+                       WHERE a.project=? ORDER BY a.seq DESC LIMIT 12""",
                     (p,),
                 )
             ]
@@ -518,7 +595,7 @@ def create_app(path=None):
             }
 
     @app.delete("/api/traces/{trace_id}")
-    def remove(trace_id: str, p=review_project):
+    def remove(trace_id: str, p=owner_project):
         with connection(path, write=True) as db:
             if not delete_traces(db, p, trace_id=trace_id):
                 raise KeyError("Trace")
@@ -544,7 +621,7 @@ def create_app(path=None):
             ]
 
     @app.post("/api/model-registry")
-    def register(data: ModelRegistration, p=review_project):
+    def register(data: ModelRegistration, p=owner_project):
         with connection(path, write=True) as db:
             fields = redact(data.model_dump())
             if db.execute(
@@ -598,27 +675,29 @@ def create_app(path=None):
             return detail
 
     @app.post("/api/issues/{issue}")
-    def review(issue: str, data: Review, p=review_project):
-        with connection(path, write=True) as db:
+    def review(issue: str, data: Review, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
             if not db.execute(
                 "UPDATE clusters SET status=? WHERE project=? AND id=? AND status!='merged'",
                 (data.status, p, issue),
             ).rowcount:
                 raise KeyError("Issue")
-            audit(db, p, "issue." + data.status, issue)
+            audit(db, p, "issue." + data.status, issue, actor=actor)
         return {"status": data.status}
 
     @app.post("/api/issues/{issue}/merge")
-    def merge(issue: str, data: MergeRequest, p=review_project):
-        with connection(path, write=True) as db:
+    def merge(issue: str, data: MergeRequest, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
             return {
-                "id": merge_clusters(db, p, issue, data.target, redact(data.reason))
+                "id": merge_clusters(db, p, issue, data.target, redact(data.reason), actor=actor)
             }
 
     @app.post("/api/issues/{issue}/split")
-    def split(issue: str, data: SplitRequest, p=review_project):
-        with connection(path, write=True) as db:
-            return {"id": split_cluster(db, p, issue, data.traces, redact(data.reason))}
+    def split(issue: str, data: SplitRequest, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
+            return {
+                "id": split_cluster(db, p, issue, data.traces, redact(data.reason), actor=actor)
+            }
 
     @app.get("/api/datasets")
     def datasets(p=review_project):
@@ -634,16 +713,16 @@ def create_app(path=None):
             return fixture_detector_report(db, p, dataset)
 
     @app.post("/api/experiments")
-    def experiment(data: ExperimentRequest, p=review_project):
-        with connection(path, write=True) as db:
+    def experiment(data: ExperimentRequest, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
             return {
-                "id": evaluation.launch(db, p, data.cluster, data.dataset, data.budget)
+                "id": evaluation.launch(db, p, data.cluster, data.dataset, data.budget, actor=actor)
             }
 
     @app.post("/api/schedules")
-    def add_schedule(data: ScheduleRequest, p=review_project):
-        with connection(path, write=True) as db:
-            return {"id": schedule(db, p, **data.model_dump())}
+    def add_schedule(data: ScheduleRequest, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
+            return {"id": schedule(db, p, **data.model_dump(), actor=actor)}
 
     @app.get("/api/schedules")
     def schedules(p=review_project):
@@ -656,24 +735,24 @@ def create_app(path=None):
             ]
 
     @app.put("/api/schedules/{key}")
-    def change_interval(key: str, data: ScheduleInterval, p=review_project):
-        with connection(path, write=True) as db:
+    def change_interval(key: str, data: ScheduleInterval, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
             if not db.execute(
                 "UPDATE schedules SET interval_seconds=?, due=? WHERE project=? AND id=?",
                 (data.interval_seconds, now() + data.interval_seconds, p, key),
             ).rowcount:
                 raise KeyError("Schedule")
-            audit(db, p, "schedule.updated", key)
+            audit(db, p, "schedule.updated", key, actor=actor)
         return {"updated": True}
 
     @app.delete("/api/schedules/{key}")
-    def cancel_schedule(key: str, p=review_project):
-        with connection(path, write=True) as db:
+    def cancel_schedule(key: str, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
             if not db.execute(
                 "DELETE FROM schedules WHERE project=? AND id=?", (p, key)
             ).rowcount:
                 raise KeyError("Schedule")
-            audit(db, p, "schedule.deleted", key)
+            audit(db, p, "schedule.deleted", key, actor=actor)
         return {"deleted": True}
 
     @app.get("/api/experiments")
@@ -715,26 +794,32 @@ def create_app(path=None):
             )
 
     @app.post("/api/experiments/{key}")
-    def decide(key: str, data: Decision, p=review_project):
-        with connection(path, write=True) as db:
-            return {"status": evaluation.decide(db, p, key, data.action)}
+    def decide(key: str, data: Decision, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
+            return {"status": evaluation.decide(db, p, key, data.action, actor=actor)}
 
     @app.post("/api/traces/{key}/training")
-    def consent(key: str, data: Consent, p=review_project):
-        with connection(path, write=True) as db:
-            training_row(db, p, key, data.correction, data.license)
+    def consent(key: str, data: Consent, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
+            training_row(db, p, key, data.correction, data.license, actor=actor)
         return {"eligible": True}
 
     @app.delete("/api/traces/{key}/training")
-    def withdraw_consent(key: str, p=review_project):
-        with connection(path, write=True) as db:
-            revoke_training(db, p, key)
+    def withdraw_consent(key: str, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
+            revoke_training(db, p, key, actor=actor)
         return {"eligible": False}
 
     @app.post("/api/traces/{key}/annotations")
-    def human_review(key: str, data: Annotation, p=review_project):
-        with connection(path, write=True) as db:
-            return {"cluster": annotate(db, p, key, **data.model_dump())}
+    def human_review(key: str, data: Annotation, identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
+            reviewer = identity.name if actor is not None else data.reviewer
+            return {
+                "cluster": annotate(
+                    db, p, key, data.category, data.evidence, data.span, reviewer,
+                    actor=actor,
+                )
+            }
 
     @app.get("/api/training")
     def training(p=review_project):
@@ -748,10 +833,10 @@ def create_app(path=None):
             ]
 
     @app.get("/api/training/export")
-    def export(p=review_project):
-        with connection(path, write=True) as db:
+    def export(identity=review_identity):
+        with review_transaction(identity) as (db, p, actor):
             rows = export_training(db, p)
-            audit(db, p, "training.export", str(len(rows)))
+            audit(db, p, "training.export", str(len(rows)), actor=actor)
         return Response(
             "".join(canonical(r) + "\n" for r in rows),
             media_type="application/x-ndjson",

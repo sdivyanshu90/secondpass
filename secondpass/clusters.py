@@ -61,7 +61,7 @@ def _reason(value):
     return redact(value.strip())
 
 
-def merge_clusters(db, project, issue, target, reason):
+def merge_clusters(db, project, issue, target, reason, *, actor=None):
     """Move members and future matching findings in the caller's write transaction."""
     reason = _reason(reason)
     source, destination = _cluster(db, project, issue), _cluster(db, project, target)
@@ -123,11 +123,12 @@ def merge_clusters(db, project, issue, target, reason):
         canonical(
             {"source": issue, "target": target, "count": count, "reason": reason}
         ),
+        actor=actor,
     )
     return target
 
 
-def split_cluster(db, project, issue, traces, reason):
+def split_cluster(db, project, issue, traces, reason, *, actor=None):
     """Split a nonempty proper subset and retain its assignment across detection runs."""
     reason = _reason(reason)
     source = _cluster(db, project, issue)
@@ -194,6 +195,7 @@ def split_cluster(db, project, issue, traces, reason):
                 "reason": reason,
             }
         ),
+        actor=actor,
     )
     return destination
 
@@ -202,7 +204,10 @@ _METRICS = """
     SELECT c.*, count(f.trace) frequency, count(DISTINCT t.session) affected_sessions,
            count(DISTINCT json_extract(t.body,'$.user')) affected_users,
            min(t.recorded) first_seen, max(t.recorded) last_seen,
-           max(json_extract(f.body,'$.severity')) severity, avg(json_extract(f.body,'$.confidence')) confidence,
+           max(json_extract(f.body,'$.severity')) severity,
+           avg(coalesce(json_extract(f.body,'$.policy_weight'),
+               CASE WHEN json_extract(f.body,'$.method')='model-judge' THEN 0.7
+                    ELSE json_extract(f.body,'$.confidence') END)) policy_weight,
            count(CASE WHEN json_extract(t.body,'$.outcome.success')=1 THEN 1 END) reported_successes,
            count(CASE WHEN json_extract(t.body,'$.outcome.success')=0 THEN 1 END) reported_failures
     FROM clusters c LEFT JOIN findings f ON (c.project,c.id)=(f.project,f.cluster)
@@ -216,7 +221,7 @@ def _metrics(row):
     stats = dict(row)
     impact = stats["frequency"] + stats["affected_users"] + stats["reported_failures"]
     stats["priority_score"] = round(
-        (stats["severity"] or 0) * (stats["confidence"] or 0) * impact, 3
+        (stats["severity"] or 0) * (stats["policy_weight"] or 0) * impact, 3
     )
     stats["recurrence"] = (
         "recurring" if stats["frequency"] > 1 else "new" if stats["frequency"] else None
@@ -326,7 +331,7 @@ def issue_detail(db, project, issue):
         stats["category"],
         stats["frequency"],
         sessions=stats["affected_sessions"],
-        confidence=stats["confidence"] or 0,
+        policy_weight=stats["policy_weight"] or 0,
         successes=stats["reported_successes"],
         failures=stats["reported_failures"],
     )

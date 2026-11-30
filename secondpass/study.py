@@ -18,6 +18,7 @@ from .db import (
     uid,
 )
 from .evaluation import (
+    SHARED_FINAL_ORACLE,
     case_identity,
     check_partitions,
     compare,
@@ -31,6 +32,7 @@ from .evaluation import (
 from .intelligence import RULES
 from .providers import DEFAULT_PROMPT, MAX_OUTPUT_TOKENS, live_turn, validate_endpoint
 from .schema import redact
+from .study_state import interrupt_study, study_lock
 from .support import EVALUATOR_VERSION, cases, score
 
 
@@ -173,6 +175,20 @@ def run_study(
     _validate_prices(challenger_prices)
     url = validate_endpoint(endpoint)
     exp = uid()
+    with study_lock(path, exp) as acquired:
+        if not acquired:
+            raise RuntimeError("Could not acquire ownership of the new study")
+        return _run_study(
+            path, project, cluster, dataset, model, endpoint, token, budget, repeats,
+            challenger, minimum_success, baseline_prices, challenger_prices, exp,
+            f"{url.scheme}://{url.netloc}",
+        )
+
+
+def _run_study(
+    path, project, cluster, dataset, model, endpoint, token, budget, repeats,
+    challenger, minimum_success, baseline_prices, challenger_prices, exp, endpoint_origin,
+):
     with connection(path, write=True) as db:
         if project_workload(db, project) != "support":
             raise ValueError("Live-model studies require a support project")
@@ -246,7 +262,7 @@ def run_study(
         report = {
             "mode": "live-model fixture replay",
             "runner": baseline_model["id"],
-            "endpoint_origin": f"{url.scheme}://{url.netloc}",
+            "endpoint_origin": endpoint_origin,
             "optimizer": kind,
             "models": {"baseline": baseline_model, "candidate": candidate_model},
             "baseline": base,
@@ -345,18 +361,13 @@ def run_study(
                 )
                 audit(db, project, "study.candidate_locked", exp)
             success = paired(final_rows, "final")
+            report["final"].update(SHARED_FINAL_ORACLE)
         status = "pending" if success else "failed"
         report["history"].append({"status": status, "at": now()})
     except BaseException as exc:
         # Never persist provider error bodies. A committed final reservation survives an interruption.
-        report["interruption"] = type(exc).__name__
-        report["history"].append({"status": "interrupted", "at": now()})
         with connection(path, write=True) as db:
-            db.execute(
-                "UPDATE experiments SET report=?,status='interrupted' WHERE id=? AND project=?",
-                (canonical(report), exp, project),
-            )
-            audit(db, project, "study.interrupted", exp)
+            interrupt_study(db, project, exp, report, type(exc).__name__)
         raise
     with connection(path, write=True) as db:
         db.execute(

@@ -210,7 +210,7 @@ def detect(t, settings=None):
         category,
         evidence,
         span=None,
-        confidence=0.9,
+        policy_weight=0.9,
         method="observable-rule",
         related=(),
     ):
@@ -224,7 +224,8 @@ def detect(t, settings=None):
                 "evidence": evidence,
                 "span": span["id"] if span else None,
                 "tool": span["name"] if span else "",
-                "confidence": confidence,
+                "policy_weight": policy_weight,
+                "confidence": None,
                 "method": method,
                 "evaluator": EVALUATOR,
                 "related_spans": list(related),
@@ -249,7 +250,7 @@ def detect(t, settings=None):
         add(
             "repeated_request",
             "The same user request occurs more than once.",
-            confidence=0.65,
+            policy_weight=0.65,
         )
     if t.get("outcome") and t["outcome"]["success"] is False:
         add(
@@ -267,7 +268,7 @@ def detect(t, settings=None):
         add(
             "unexpected_refusal",
             "Assistant used refusal language. Policy context needs review.",
-            confidence=0.55,
+            policy_weight=0.55,
         )
     counts = Counter()
     eligibility, refunds, shipments = [], [], []
@@ -407,13 +408,13 @@ def diagnose(category, stats, findings, versions, receipts, tool_errors):
 
 
 def interventions(
-    category, count, *, sessions=None, confidence=0.9, successes=0, failures=0
+    category, count, *, sessions=None, policy_weight=0.9, successes=0, failures=0
 ):
     """Ordinal policy for triage. Scores order experiments and review work."""
     sessions = count if sessions is None else sessions
     recurrence = min(2, max(0, sessions - 1))
     conflicting = successes > 0 and successes >= failures
-    weak = count == 0 or confidence < 0.7 or conflicting
+    weak = count == 0 or policy_weight < 0.7 or conflicting
     unverified = max(0, count - successes - failures)
     choices = []
 

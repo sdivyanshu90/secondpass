@@ -13,7 +13,12 @@ from .db import audit, canonical, digest, now, project_workload, uid
 from .intelligence import RULES, detect
 from .schema import private_id, redact
 from .support import REFUND_WINDOW_DAYS, REPLIES, run, score
-from .workloads import AGENTS, ARTIFACT_PATHS, ENTITY_FIELDS, case_workload, fixtures
+from .workloads import AGENTS, ARTIFACT_PATHS, ENTITY_FIELDS, case_entities, case_workload, fixtures
+
+SHARED_FINAL_ORACLE = {
+    "oracle": "shared-development-scorer",
+    "independent_oracle": False,
+}
 
 _SUPPORTED_TARGETS = {
     "support": {
@@ -38,17 +43,11 @@ def fingerprint(question):
 def _case_keys(row):
     workload = case_workload(row)
     entity = ENTITY_FIELDS[workload]
-    value = row["world"][entity]
-    if workload == "booking":
-        value = fixtures(workload).room_key(value)
-        if value is None:
-            raise ValueError("Invalid booking room identifier")
-    return (
-        ("case", private_id(row["id"])),
-        ("group", private_id(row["group"])),
-        (entity, private_id(value)),
-        ("input", fingerprint(redact(row["input"]))),
-    )
+    yield "case", private_id(row["id"])
+    yield "group", private_id(row["group"])
+    yield "input", fingerprint(redact(row["input"]))
+    for value in case_entities(row, workload):
+        yield entity, private_id(value)
 
 
 def _reviewed_case(row, workload):
@@ -425,7 +424,7 @@ def target_training(rows, target):
     ]
 
 
-def launch(db, project, issue, dataset, budget):
+def launch(db, project, issue, dataset, budget, *, actor=None):
     cluster = db.execute(
         "SELECT * FROM clusters WHERE project=? AND id=?", (project, issue)
     ).fetchone()
@@ -560,7 +559,7 @@ def launch(db, project, issue, dataset, budget):
             canonical(report),
         ),
     )
-    audit(db, project, "experiment." + status, exp)
+    audit(db, project, "experiment." + status, exp, actor=actor)
     return exp
 
 
@@ -625,7 +624,7 @@ def reserve_final(db, project, row, experiment):
     return cases
 
 
-def decide(db, project, experiment, action):
+def decide(db, project, experiment, action, *, actor=None):
     row = db.execute(
         "SELECT * FROM experiments WHERE project=? AND id=?", (project, experiment)
     ).fetchone()
@@ -656,6 +655,7 @@ def decide(db, project, experiment, action):
             evaluate(report["candidate"], cases),
         )
         report["final"] = target_comparison(base, candidate, report["target"])
+        report["final"].update(SHARED_FINAL_ORACLE)
         report["executions"] += 2 * len(cases)
         report["final_baseline"], report["final_candidate"] = base, candidate
         status = "pending" if report["final"]["passes_gate"] else "failed"
@@ -680,5 +680,5 @@ def decide(db, project, experiment, action):
         "UPDATE experiments SET report=?,status=? WHERE project=? AND id=?",
         (canonical(report), status, project, experiment),
     )
-    audit(db, project, "experiment." + status, experiment)
+    audit(db, project, "experiment." + status, experiment, actor=actor)
     return status

@@ -103,11 +103,17 @@ def migrate(path=None):
         db.close()
 
 
-def audit(db, project, action, subject):
-    db.execute(
-        "INSERT INTO audit(project,at,action,subject) VALUES(?,?,?,?)",
-        (project, now(), action, subject),
-    )
+def audit(db, project, action, subject, *, actor=None):
+    if actor is None:
+        db.execute(
+            "INSERT INTO audit(project,at,action,subject) VALUES(?,?,?,?)",
+            (project, now(), action, subject),
+        )
+    else:
+        db.execute(
+            "INSERT INTO audit(project,at,action,subject,actor) VALUES(?,?,?,?,?)",
+            (project, now(), action, subject, actor),
+        )
 
 
 def issue_key(db, project, scope):
@@ -116,6 +122,32 @@ def issue_key(db, project, scope):
         "INSERT INTO credentials VALUES (?,?,?)", (digest(token), project, scope)
     )
     return token
+
+
+def issue_reviewer(db, project, name):
+    from .schema import redact
+
+    name = redact(name.strip())
+    if not 1 <= len(name) <= 160:
+        raise ValueError("Reviewer name must have 1 to 160 characters")
+    project_workload(db, project)
+    identifier = uid()
+    token = "sp_" + secrets.token_urlsafe(32)
+    db.execute(
+        "INSERT INTO reviewers(project,id,name,digest) VALUES(?,?,?,?)",
+        (project, identifier, name, digest(token)),
+    )
+    audit(db, project, "reviewer.issued", identifier)
+    return {"id": identifier, "name": name, "review": token}
+
+
+def revoke_reviewer(db, project, identifier):
+    if not db.execute(
+        "UPDATE reviewers SET revoked_at=? WHERE project=? AND id=? AND revoked_at IS NULL",
+        (now(), project, identifier),
+    ).rowcount:
+        raise ValueError("Unknown or already revoked reviewer")
+    audit(db, project, "reviewer.revoked", identifier)
 
 
 def project_workload(db, project):

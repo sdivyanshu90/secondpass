@@ -10,6 +10,7 @@ import {
   download,
   el,
   empty,
+  findingWeight,
   heading,
   label,
   link,
@@ -160,7 +161,7 @@ function judgmentTable(trace) {
       "Inferred verdict",
       "Judge model",
       "Rubric version",
-      "Model confidence",
+      "Model estimate",
       "Quoted evidence",
       "Reason",
     ],
@@ -201,7 +202,7 @@ function judgmentTable(trace) {
   );
 }
 
-function annotationForm(trace, rules, refresh) {
+function annotationForm(trace, rules, reviewer, refresh) {
   const form = el(
     "form",
     { class: "narrow disclosure-form" },
@@ -236,10 +237,12 @@ function annotationForm(trace, rules, refresh) {
         maxlength: 4000,
       }),
     ),
-    label(
-      "Reviewer name",
-      el("input", { name: "reviewer", required: true, maxlength: 160 }),
-    ),
+    reviewer
+      ? el("p", { class: "muted" }, "Reviewing as " + reviewer)
+      : label(
+          "Reviewer name",
+          el("input", { name: "reviewer", required: true, maxlength: 160 }),
+        ),
     el("button", { type: "submit" }, "Save annotation"),
   );
   return submitForm(form, async (fields) => {
@@ -255,7 +258,7 @@ function annotationForm(trace, rules, refresh) {
       category: fields.get("category"),
       span: fields.get("span") || null,
       evidence: fields.get("evidence").trim(),
-      reviewer: fields.get("reviewer").trim(),
+      reviewer: fields.get("reviewer")?.trim() || null,
     });
     await refresh("Annotation saved.");
   });
@@ -356,7 +359,7 @@ function trainingReview(trace, refresh) {
   );
 }
 
-export async function traceDetail(id, rules, refresh) {
+export async function traceDetail(id, rules, access, refresh) {
   const trace = await api(route("traces", id));
   return [
     link("All traces", "traces"),
@@ -400,7 +403,7 @@ export async function traceDetail(id, rules, refresh) {
     waterfall(trace),
     section("Findings"),
     table(
-      ["Failure pattern", "Evidence", "Span", "Source", "Confidence"],
+      ["Failure pattern", "Evidence", "Span", "Source", "Policy weight"],
       trace.findings.map((f) => [
         link(nice(f.category), route("failures", f.cluster)),
         f.evidence,
@@ -412,12 +415,12 @@ export async function traceDetail(id, rules, refresh) {
           el("p", {}, f.evaluator),
           el("p", {}, date(f.timestamp)),
         ),
-        percent(f.confidence),
+        findingWeight(f),
       ]),
       "No findings have been recorded for this trace.",
     ),
     box(
-      disclosure("Add human annotation", annotationForm(trace, rules, refresh)),
+      disclosure("Add human annotation", annotationForm(trace, rules, access.reviewer, refresh)),
     ),
     section("Trace details"),
     box(
@@ -443,8 +446,8 @@ export async function traceDetail(id, rules, refresh) {
     ),
     section("Training eligibility"),
     trainingReview(trace, refresh),
-    section("Data retention"),
-    button(
+    access.role === "owner" ? section("Data retention") : null,
+    access.role === "owner" ? button(
       "Delete trace",
       async () => {
         if (
@@ -458,7 +461,7 @@ export async function traceDetail(id, rules, refresh) {
         }
       },
       true,
-    ),
+    ) : null,
   ];
 }
 

@@ -120,6 +120,8 @@ def test_booking_demo_review_final_approval_and_apply_patch(
     }
     final = client.get(url).raise_for_status().json()["report"]
     assert final["final"]["passes_gate"] and final["final"]["regressions"] == 0
+    assert final["final"]["oracle"] == "shared-development-scorer"
+    assert final["final"]["independent_oracle"] is False
     assert {r["case"] for r in final["final_candidate"]} == test_ids
     assert set(final["final"]["target_repairs"]) <= test_ids
     assert final["final"]["target_repairs"]

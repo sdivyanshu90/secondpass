@@ -409,7 +409,8 @@ def test_publish_cli_and_retry_identical_reviewed_diff(
     assert remote.git(
         "diff", "--name-only", "main..." + remote.branch
     ).splitlines() == [github.FILE]
-    assert "independent simulated fixture replay" in remote.pulls[0]["body"]
+    assert "held-out cases (simulated fixture replay)" in remote.pulls[0]["body"]
+    assert "The final check uses the development scorer." in remote.pulls[0]["body"]
     with connection(approved.path) as db:
         row = db.execute("SELECT * FROM github_publications").fetchone()
         assert (row["base_sha"], row["head_sha"], row["pull_number"]) == (

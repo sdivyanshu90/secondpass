@@ -146,7 +146,7 @@ function registrationForm(refresh) {
   });
 }
 
-export async function models(refresh) {
+export async function models(refresh, canRegister) {
   const [observed, registry] = await Promise.all([
     api("models"),
     api("model-registry"),
@@ -196,6 +196,6 @@ export async function models(refresh) {
       ]),
       "No specialized models have been registered.",
     ),
-    box(disclosure("Add model to registry", registrationForm(refresh))),
+    canRegister ? box(disclosure("Add model to registry", registrationForm(refresh))) : null,
   ];
 }

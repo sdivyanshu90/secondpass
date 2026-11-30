@@ -84,8 +84,8 @@ async function overview() {
     ),
     section("Recent activity"),
     table(
-      ["Event", "Subject", "Time"],
-      data.activity.map((r) => [nice(r.action), r.subject, date(r.at)]),
+      ["Event", "Subject", "Reviewer", "Time"],
+      data.activity.map((r) => [nice(r.action), r.subject, r.reviewer, date(r.at)]),
     ),
   ];
 }
@@ -216,6 +216,9 @@ async function failures(params) {
 }
 async function settings(refresh) {
   const data = await api("project");
+  if (data.access.role !== "owner") {
+    return [heading("Settings", "A project owner can change these settings.")];
+  }
   const options = data.settings;
   const form = el(
     "form",
@@ -272,6 +275,7 @@ async function settings(refresh) {
     ),
     disclosure(
       "Enabled failure detectors",
+      el("p", { class: "section-note" }, "Changes apply to new or revised traces. Existing findings stay in the review queue."),
       ...data.rules.map((r) =>
         el(
           "label",
@@ -325,7 +329,7 @@ function contents(page, id, params, refresh) {
     case "conversations":
       return conversations(params);
     case "traces":
-      return id ? traceDetail(id, project.rules, refresh) : traces(params);
+      return id ? traceDetail(id, project.rules, project.access, refresh) : traces(params);
     case "failures":
       return id ? issueDetail(id, refresh) : failures(params);
     case "evaluations":
@@ -336,7 +340,7 @@ function contents(page, id, params, refresh) {
     case "training":
       return training();
     case "models":
-      return models(refresh);
+      return models(refresh, project.access.role === "owner");
     case "settings":
       return settings(refresh);
   }
