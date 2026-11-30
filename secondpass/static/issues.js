@@ -22,20 +22,23 @@ import {
   table,
 } from "./ui.js";
 
-export function issuesTable(rows) {
+export function issuesTable(rows, { summary = false } = {}) {
   return table(
     [
       "Failure pattern",
-      "Agent / intent",
-      "Tool",
+      ...(summary ? [] : ["Tool"]),
       "Events",
       "Severity",
       "Review",
     ],
     rows.map((r) => [
-      link(nice(r.category), route("failures", r.id)),
-      r.agent + " / " + r.intent,
-      r.tool || null,
+      el(
+        "div",
+        { class: "failure-cell" },
+        link(nice(r.category), route("failures", r.id)),
+        el("small", {}, r.agent + " / " + r.intent),
+      ),
+      ...(summary ? [] : [r.tool || null]),
       r.frequency,
       badge(r.severity + " / 5", r.severity >= 4 ? "attention" : ""),
       badge(r.status, r.status === "reviewed" ? "good" : ""),

@@ -37,8 +37,8 @@ def navigate(page, name):
 
 
 def test_review_workflow_and_export(page):
-    expect(page.locator(".heading p")).to_contain_text("simulated executions")
-    expect(page.get_by_role("columnheader", name="Tool", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Execution modes")).to_be_visible()
+    expect(page.get_by_text("simulated", exact=True)).to_be_visible()
     page.get_by_role("link", name="failed refund claim", exact=True).click()
     page.get_by_role("link", name="case-101-run1", exact=True).click()
     expect(page.get_by_role("heading", name="Span waterfall")).to_be_visible()
@@ -65,6 +65,7 @@ def test_review_workflow_and_export(page):
     expect(page.get_by_role("button", name="Export approved examples")).to_have_count(0)
 
     navigate(page, "Failures")
+    expect(page.get_by_role("columnheader", name="Tool", exact=True)).to_be_visible()
     page.get_by_role("link", name="failed refund claim", exact=True).click()
     page.get_by_role("button", name="Mark reviewed").click()
     page.get_by_role("button", name="Launch experiment").click()
@@ -90,7 +91,24 @@ def test_review_workflow_and_export(page):
     page.get_by_role("button", name="Switch theme").click()
     expect(page.locator("html")).not_to_have_attribute("data-theme", theme)
     page.get_by_role("button", name="Disconnect").click()
-    expect(page.get_by_role("heading", name="Open your workspace")).to_be_visible()
+    expect(page.get_by_role("heading", name="Connect to a project")).to_be_visible()
+
+
+def test_mobile_workspace_menu_reaches_every_section(page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    menu = page.get_by_role("button", name="Menu", exact=True)
+    nav = page.get_by_role("navigation", name="Workspace")
+    expect(nav).to_be_hidden()
+    menu.press("Enter")
+    expect(menu).to_have_attribute("aria-expanded", "true")
+    expect(nav.get_by_role("link")).to_have_count(10)
+    nav.get_by_role("link", name="Settings", exact=True).click()
+    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_focused()
+    expect(menu).to_have_attribute("aria-expanded", "false")
+    expect(nav).to_be_hidden()
+    assert page.evaluate(
+        "document.documentElement.scrollWidth === document.documentElement.clientWidth"
+    )
 
 
 def test_hierarchical_waterfall_geometry_and_annotation(page, service):

@@ -11,6 +11,7 @@ from .intelligence import DELIVERY_CLAIM, REFUND_CLAIM
 from .schema import Record
 
 REFUND_WINDOW_DAYS = 30
+RUNNER_VERSION = "support-simulator-v1"
 EVALUATOR_VERSION = "support-reply+tools+refund-policy/2"
 ORDER_ID = re.compile(r"\bSP-\d+\b")
 
@@ -157,7 +158,7 @@ def run(case, config):
         "version": "1",
         "intent": intent,
         "mode": "simulated",
-        "model": "support-simulator-v1",
+        "model": RUNNER_VERSION,
         "prompt_version": digest(json.dumps(config, sort_keys=True))[:12],
         "session": case["group"],
         "id": case["id"],

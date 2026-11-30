@@ -20,6 +20,7 @@ import {
   nice,
   notice,
   num,
+  pairs,
   route,
   section,
   setCredential,
@@ -29,51 +30,58 @@ import {
   usd,
 } from "./ui.js";
 
-const pages = [
-  "Overview",
-  "Conversations",
-  "Traces",
-  "Failures",
-  "Evaluations",
-  "Improvements",
-  "Datasets",
-  "Training",
-  "Models",
-  "Settings",
+const navigation = [
+  ["Monitor", ["Overview", "Conversations", "Traces", "Failures"]],
+  ["Improve", ["Evaluations", "Improvements", "Datasets"]],
+  ["Manage", ["Training", "Models", "Settings"]],
 ];
-const icons = ["▥", "◫", "≋", "◇", "⊞", "±", "▤", "≡", "⬡", "⚙"];
+const pages = navigation.flatMap(([, entries]) => entries);
 const view = byId("view");
+const menu = byId("menu-toggle");
 let project;
 let generation = 0;
 
 async function overview() {
   const data = await api("overview");
   const executionModes = Object.entries(data.modes || {}).map(
-    ([mode, count]) =>
-      num(count) + " " + mode + (count === 1 ? " execution" : " executions"),
+    ([mode, count]) => [nice(mode), num(count)],
   );
+  const workload =
+    project.workload === "booking" ? "Room booking" : "Commerce support";
   return [
-    heading(
-      "Overview",
-      [project.name, project.workload + " workload", ...executionModes].join(
-        " · ",
-      ),
-    ),
+    heading("Overview", workload + " workload"),
     metrics([
       ["Traces", num(data.traces)],
       ["Sessions", num(data.sessions)],
       ["Findings", num(data.findings)],
       ["Mean latency", ms(data.mean_latency_ms)],
     ]),
-    section("Priority failure patterns", link("All failures", "failures")),
-    issuesTable(data.issues),
-    section("Usage"),
-    metrics([
-      ["Input tokens", num(data.input_tokens)],
-      ["Output tokens", num(data.output_tokens)],
-      ["Recorded USD", usd(data.recorded_usd)],
-      ["Estimated USD", usd(data.estimated_usd)],
-    ]),
+    el(
+      "div",
+      { class: "overview-grid" },
+      el(
+        "section",
+        {},
+        section("Priority failures", link("All failures", "failures")),
+        issuesTable(data.issues, { summary: true }),
+      ),
+      el(
+        "section",
+        { class: "overview-context" },
+        section("Usage"),
+        box(
+          pairs([
+            ["Input tokens", num(data.input_tokens)],
+            ["Output tokens", num(data.output_tokens)],
+            ["Recorded cost", usd(data.recorded_usd)],
+            ["Estimated cost", usd(data.estimated_usd)],
+          ]),
+        ),
+        ...(executionModes.length
+          ? [section("Execution modes"), box(pairs(executionModes))]
+          : []),
+      ),
+    ),
     section("Recent activity"),
     table(
       ["Event", "Subject", "Time"],
@@ -340,7 +348,6 @@ async function render(message) {
   const [page, id] = (path || "overview").split("/");
   const title = pages.find((name) => name.toLowerCase() === page) || "Overview";
   const sectionName = title.toLowerCase();
-  byId("crumb").textContent = title;
   document.title = title + " · Second Pass";
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.hash === "#" + sectionName) a.setAttribute("aria-current", "page");
@@ -398,6 +405,7 @@ byId("login").onsubmit = async (event) => {
   }
 };
 byId("logout").onclick = () => {
+  menu.setAttribute("aria-expanded", "false");
   setCredential("");
   project = null;
   generation++;
@@ -424,15 +432,27 @@ byId("theme").onclick = () => {
   document.documentElement.dataset.theme = value;
   localStorage.setItem("sp-theme", value);
 };
-pages.forEach((name, i) => {
-  if (i === 4 || i === 9) byId("navigation").append(el("hr"));
+menu.onclick = () => {
+  const open = menu.getAttribute("aria-expanded") === "true";
+  menu.setAttribute("aria-expanded", String(!open));
+};
+for (const [label, entries] of navigation) {
   byId("navigation").append(
     el(
-      "a",
-      { href: "#" + name.toLowerCase() },
-      el("span", { "aria-hidden": "true" }, icons[i]),
-      name,
+      "div",
+      { class: "nav-group" },
+      el("p", {}, label),
+      ...entries.map((name) =>
+        el(
+          "a",
+          {
+            href: "#" + name.toLowerCase(),
+            onclick: () => menu.setAttribute("aria-expanded", "false"),
+          },
+          name,
+        ),
+      ),
     ),
   );
-});
+}
 window.addEventListener("hashchange", () => render());

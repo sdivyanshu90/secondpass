@@ -7,7 +7,7 @@ import time
 from .db import (
     audit, canonical, connection, database, migrate, now, project_workload, uid,
 )
-from .evaluation import can_optimize, final_unavailability, launch, target_training
+from .evaluation import can_optimize, launch, require_available_final, target_training
 
 
 def schedule(db, project, cluster, dataset, interval_seconds, budget=1000):
@@ -29,9 +29,7 @@ def schedule(db, project, cluster, dataset, interval_seconds, budget=1000):
     if not data:
         raise ValueError("Unknown snapshot")
     rows = json.loads(data["body"])
-    unavailable = final_unavailability(db, project, dataset, rows)
-    if unavailable:
-        raise ValueError(unavailable)
+    require_available_final(db, project, dataset, rows)
     if not target_training(rows, issue):
         raise ValueError("No labeled training examples for this category and intent")
     key = uid()

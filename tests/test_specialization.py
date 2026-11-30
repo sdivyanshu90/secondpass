@@ -7,6 +7,7 @@ from threading import Thread
 import pytest
 
 from secondpass.db import canonical, connection
+from secondpass.evaluation import decide, launch, snapshot
 from secondpass.providers import judge
 from secondpass.store import export_training, training_row
 from secondpass.study import live_metrics, run_study
@@ -216,6 +217,26 @@ def test_scripted_http_model_study_registry_quality_gates_and_review(
     with pytest.raises(ValueError, match="already consumed"):
         run_study(**args, challenger="local-small")
     assert len(scripted_server.requests) == 60
+
+
+def test_live_study_rejects_an_overlapping_holdout_before_provider_calls(
+    workspace, scripted_server
+):
+    args = study_args(workspace, scripted_server)
+    project, issue = args["project"], args["cluster"]
+    with connection(workspace.path, write=True) as db:
+        rows = cases()
+        rows[-1]["review_note"] = "Reviewed again for a fixture experiment"
+        alternate = snapshot(db, project, rows)
+        assert alternate != args["dataset"]
+        fixture_experiment = launch(db, project, issue, alternate, 100)
+        assert decide(db, project, fixture_experiment, "final") == "pending"
+
+    with pytest.raises(ValueError, match="overlap a previous final check"):
+        run_study(**args)
+    assert scripted_server.requests == []
+    with connection(workspace.path) as db:
+        assert db.execute("SELECT count(*) FROM experiments").fetchone()[0] == 1
 
 
 def test_scripted_http_prompt_study_locks_before_final_and_preserves_interrupted_check(

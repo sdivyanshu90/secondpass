@@ -436,10 +436,6 @@ def launch(db, project, issue, dataset, budget):
         raise ValueError("This issue requires a workload-specific runner")
     module = fixtures(workload)
     space = RULES[cluster["category"]][3]
-    if db.execute(
-        "SELECT 1 FROM final_checks WHERE project=? AND dataset=?", (project, dataset)
-    ).fetchone():
-        raise ValueError("This snapshot has already had a final check")
     data = db.execute(
         "SELECT body FROM datasets WHERE project=? AND id=?", (project, dataset)
     ).fetchone()
@@ -447,6 +443,7 @@ def launch(db, project, issue, dataset, budget):
         raise ValueError("Choose an existing dataset")
     rows = json.loads(data[0])
     check_partitions(db, project, rows)
+    require_available_final(db, project, dataset, rows)
     target = {key: cluster[key] for key in ("category", "intent", "tool")}
     train = target_training(rows, target)
     dev = [r for r in rows if r["partition"] == "dev"]
@@ -523,9 +520,7 @@ def launch(db, project, issue, dataset, budget):
         "mode": "simulated fixture replay",
         "workload": workload,
         "artifact_path": ARTIFACT_PATHS[workload],
-        "runner": "support-simulator-v1"
-        if workload == "support"
-        else module.RUNNER_VERSION,
+        "runner": module.RUNNER_VERSION,
         "optimizer": "bounded-grid/2",
         "optimizer_configuration": {"search_space": space, "repeats": 1},
         "evaluator": module.EVALUATOR_VERSION,
@@ -603,6 +598,12 @@ def final_unavailability(db, project, dataset, rows, *, history=None):
     return None
 
 
+def require_available_final(db, project, dataset, rows):
+    unavailable = final_unavailability(db, project, dataset, rows)
+    if unavailable:
+        raise ValueError(unavailable)
+
+
 def reserve_final(db, project, row, experiment):
     if row["project"] != project or row["id"] != experiment:
         raise ValueError("Final check must use the experiment's project and snapshot")
@@ -617,9 +618,7 @@ def reserve_final(db, project, row, experiment):
     rows = json.loads(data[0])
     check_partitions(db, project, rows)
     cases = [r for r in rows if r["partition"] == "test"]
-    unavailable = final_unavailability(db, project, row["dataset"], cases)
-    if unavailable:
-        raise ValueError(unavailable)
+    require_available_final(db, project, row["dataset"], cases)
     db.execute(
         "INSERT INTO final_checks VALUES(?,?,?)", (project, row["dataset"], experiment)
     )
@@ -636,14 +635,16 @@ def decide(db, project, experiment, action):
     workload = project_workload(db, project)
     if action in ("final", "approve") and report.get("workload", "support") != workload:
         raise ValueError("Experiment workload does not match the project workload")
-    if (
-        action in ("final", "approve")
-        and report["mode"] == "simulated fixture replay"
-        and report["evaluator"] != fixtures(workload).EVALUATOR_VERSION
-    ):
-        raise ValueError(
-            "This experiment used an older fixture scorer. Start a new experiment."
-        )
+    if action in ("final", "approve") and report["mode"] == "simulated fixture replay":
+        module = fixtures(workload)
+        if report.get("evaluator") != module.EVALUATOR_VERSION:
+            raise ValueError(
+                "This experiment used an older fixture scorer. Start a new experiment."
+            )
+        if report.get("runner") != module.RUNNER_VERSION:
+            raise ValueError(
+                "This experiment used a different fixture runner. Start a new experiment."
+            )
     if action == "final" and row["status"] == "locked":
         if report["mode"] != "simulated fixture replay":
             raise ValueError(

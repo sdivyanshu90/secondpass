@@ -23,6 +23,7 @@ from .evaluation import (
     compare,
     observed_signals,
     patch,
+    require_available_final,
     reserve_final,
     source_evidence,
     target_comparison,
@@ -190,11 +191,7 @@ def run_study(
                 "Only the bundled synthetic dataset is authorized for this provider path"
             )
         check_partitions(db, project, rows)
-        if db.execute(
-            "SELECT 1 FROM final_checks WHERE project=? AND dataset=?",
-            (project, dataset),
-        ).fetchone():
-            raise ValueError("Snapshot final partition already consumed")
+        require_available_final(db, project, dataset, rows)
         target = {key: issue[key] for key in ("category", "intent", "tool")}
         training = [
             r

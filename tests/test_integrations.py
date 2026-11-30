@@ -642,6 +642,35 @@ def test_schedule_rejects_ineligible_snapshots_before_queueing(workspace):
         assert db.execute("SELECT count(*) FROM schedules").fetchone()[0] == 0
 
 
+def test_schedule_rechecks_held_out_overlap_when_it_becomes_due(workspace, monkeypatch):
+    from secondpass import evaluation
+    from secondpass.support import cases
+
+    project = workspace.keys["project"]
+    issue = reviewed(workspace)
+    with connection(workspace.path, write=True) as db:
+        rows = cases()
+        rows[-1]["review_note"] = "Reviewed again for the scheduled evaluation"
+        alternate = evaluation.snapshot(db, project, rows)
+        assert alternate != workspace.dataset
+        key = jobs.schedule(db, project, issue, alternate, 60)
+        first = launch(db, project, issue, workspace.dataset, 100)
+        assert decide(db, project, first, "final") == "pending"
+
+    def unexpected_execution(*_):
+        pytest.fail("The worker ran fixture cases after their holdout became unavailable")
+
+    monkeypatch.setattr(evaluation, "evaluate", unexpected_execution)
+    assert jobs.tick(workspace.path)
+    with connection(workspace.path) as db:
+        row = db.execute(
+            "SELECT last_run,last_error FROM schedules WHERE project=? AND id=?",
+            (project, key),
+        ).fetchone()
+        assert tuple(row) == (None, "Held-out examples overlap a previous final check")
+        assert db.execute("SELECT count(*) FROM experiments").fetchone()[0] == 1
+
+
 def test_schedule_failure_keeps_last_success_and_clears_partial_writes(
     workspace, monkeypatch
 ):
@@ -718,7 +747,7 @@ def test_existing_schedule_migrates_and_respects_consumed_final(tmp_path):
         row = db.execute(
             "SELECT last_run,last_error FROM schedules WHERE id='legacy'"
         ).fetchone()
-        assert row["last_run"] == experiment and "final check" in row["last_error"]
+        assert tuple(row) == (experiment, "Final partition already consumed")
         assert db.execute("SELECT count(*) FROM final_checks").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM experiments").fetchone()[0] == 1
 

@@ -16,7 +16,7 @@ from scripts.benchmark_booking import (
     challenge_cases,
 )
 from secondpass.db import ROOT, canonical, connection
-from secondpass.evaluation import compare, evaluate
+from secondpass.evaluation import compare, evaluate, snapshot
 from secondpass.study import run_study
 
 
@@ -130,6 +130,17 @@ def test_booking_demo_review_final_approval_and_apply_patch(
     )
     assert client.post(url, json={"action": "final"}).status_code == 400
     assert client.post("/api/experiments", json=payload).status_code == 400
+    revised = booking.cases()
+    revised[-1]["review_note"] = "Reviewed again for the next snapshot"
+    with connection(service.path, write=True) as db:
+        alternate = snapshot(db, keys["project"], revised)
+    assert alternate != dataset["id"]
+    response = client.post("/api/experiments", json=payload | {"dataset": alternate})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Held-out examples overlap a previous final check"
+    assert [e["id"] for e in client.get("/api/experiments").raise_for_status().json()] == [
+        result["id"]
+    ]
     before = json.loads(cli(service.path, "artifact", keys["project"]).stdout)
     assert before == report["baseline"]
     assert client.post(url, json={"action": "approve"}).raise_for_status().json() == {

@@ -416,16 +416,21 @@ def test_fresh_final_groups_and_stale_baseline(workspace):
         )
 
 
-def test_old_scorer_remains_readable_and_rejectable(workspace):
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [("evaluator", "older fixture scorer"), ("runner", "different fixture runner")],
+)
+def test_old_fixture_contract_remains_readable_and_rejectable(workspace, field, message):
     p = workspace.keys["project"]
     with connection(workspace.path, write=True) as db:
         issue = reviewed_issue(db, p, "failed_refund_claim")
         key = launch(db, p, issue, workspace.dataset, 100)
         db.execute(
-            "UPDATE experiments SET report=json_set(report,'$.evaluator','reply+tool-sequence+refund-effect/1') WHERE project=? AND id=?",
-            (p, key),
+            "UPDATE experiments SET report=json_set(report,?,'previous-version') WHERE project=? AND id=?",
+            (f"$.{field}", p, key),
         )
-        with pytest.raises(ValueError, match="older fixture scorer"):
+        assert experiment(db, p, key)[1][field] == "previous-version"
+        with pytest.raises(ValueError, match=message):
             decide(db, p, key, "final")
         assert not db.execute(
             "SELECT 1 FROM final_checks WHERE project=?", (p,)
