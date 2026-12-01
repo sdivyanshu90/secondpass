@@ -420,6 +420,17 @@ export async function traceDetail(id, rules, access, refresh) {
       "No findings have been recorded for this trace.",
     ),
     box(
+      trace.annotations?.length
+        ? disclosure(
+            "Recent human annotations",
+            table(
+              ["Reviewer", "Reviewer ID", "Failure pattern", "Evidence", "Recorded"],
+              trace.annotations.map((a) => [
+                a.reviewer, a.actor || "Unverified", nice(a.category), a.evidence, date(a.created),
+              ]),
+            ),
+          )
+        : null,
       disclosure("Add human annotation", annotationForm(trace, rules, access.reviewer, refresh)),
     ),
     section("Trace details"),

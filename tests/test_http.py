@@ -3,13 +3,32 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+from fastapi import HTTPException
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-from secondpass.db import connection
+from secondpass.api import credential_for_digest, credential_transaction
+from secondpass.db import connection, digest, issue_key, issue_reviewer, revoke_reviewer
 from secondpass.sdk import BufferedClient, Client
+
+
+@pytest.mark.parametrize("scope", ["ingest", "review"])
+def test_rotation_invalidates_authenticated_identity_before_write(workspace, scope):
+    project = workspace.keys["project"]
+    with connection(workspace.path) as db:
+        earlier = credential_for_digest(db, digest(workspace.keys[scope]))
+    with connection(workspace.path, write=True) as db:
+        db.execute("DELETE FROM credentials WHERE project=? AND scope=?", (project, scope))
+        replacement = credential_for_digest(db, digest(issue_key(db, project, scope)))
+    with pytest.raises(HTTPException) as error:
+        with credential_transaction(workspace.path, earlier):
+            pytest.fail("An expired identity reached the write transaction")
+    assert error.value.status_code == 401
+    with credential_transaction(workspace.path, replacement) as (_, active_project, _):
+        assert active_project == project
 
 
 def test_individual_reviewer_roles_attribution_and_revocation(service):
@@ -59,6 +78,35 @@ def test_individual_reviewer_roles_attribution_and_revocation(service):
     assert actors["training.consent"] == (sam["id"], "Sam")
     assert actors["experiment.pending"] == (sam["id"], "Sam")
     assert actors["experiment.approved"] == (alex["id"], "Alex")
+
+
+def test_annotations_keep_distinct_authors_with_the_same_name(service):
+    project = service.keys["project"]
+    with connection(service.path, write=True) as db:
+        first = issue_reviewer(db, project, "Lee")
+        second = issue_reviewer(db, project, "Lee")
+    trace = "/api/traces/case-101-run1"
+    for token, evidence in (
+        (service.keys["review"], "Owner-supplied author label"),
+        (first["review"], "First observation"),
+        (second["review"], "Second observation"),
+    ):
+        service.client.post(
+            trace + "/annotations",
+            headers={"Authorization": "Bearer " + token},
+            json={"category": "domain_failure", "reviewer": "Lee", "evidence": evidence},
+        ).raise_for_status()
+    with connection(service.path, write=True) as db:
+        revoke_reviewer(db, project, first["id"])
+    detail = service.client.get(trace).raise_for_status().json()
+    assert {a["reviewer"] for a in detail["annotations"]} == {"Lee"}
+    assert {a["evidence"]: a["actor"] for a in detail["annotations"]} == {
+        "Owner-supplied author label": None,
+        "First observation": first["id"],
+        "Second observation": second["id"],
+    }
+    finding = next(f for f in detail["findings"] if f["method"] == "human-annotation")
+    assert finding["actor"] == second["id"]
 
 
 def record(id="sdk"):

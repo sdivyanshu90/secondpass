@@ -32,8 +32,8 @@ from .evaluation import (
 from .intelligence import RULES
 from .providers import DEFAULT_PROMPT, MAX_OUTPUT_TOKENS, live_turn, validate_endpoint
 from .schema import redact
-from .study_state import interrupt_study, study_lock
-from .support import EVALUATOR_VERSION, cases, score
+from .study_state import interrupt_study, save_progress, study_lock
+from .support import EVALUATOR_VERSION, RUNNER_VERSION, cases, score
 
 
 def measure(
@@ -262,6 +262,7 @@ def _run_study(
         report = {
             "mode": "live-model fixture replay",
             "runner": baseline_model["id"],
+            "fixture_runner": RUNNER_VERSION,
             "endpoint_origin": endpoint_origin,
             "optimizer": kind,
             "models": {"baseline": baseline_model, "candidate": candidate_model},
@@ -314,10 +315,7 @@ def _run_study(
     def checkpoint():
         # Reserve the attempt before network I/O; a process loss may leave it unanswered.
         with connection(path, write=True) as db:
-            db.execute(
-                "UPDATE experiments SET report=? WHERE project=? AND id=?",
-                (canonical(report), project, exp),
-            )
+            save_progress(db, project, exp, report)
 
     def paired(partition, label):
         for name, config, prices in (
@@ -355,10 +353,7 @@ def _run_study(
                 ).fetchone()
                 final_rows = reserve_final(db, project, row, exp)
                 report["history"].append({"status": "final-running", "at": now()})
-                db.execute(
-                    "UPDATE experiments SET report=?,status='final-running' WHERE project=? AND id=?",
-                    (canonical(report), project, exp),
-                )
+                save_progress(db, project, exp, report, "final-running")
                 audit(db, project, "study.candidate_locked", exp)
             success = paired(final_rows, "final")
             report["final"].update(SHARED_FINAL_ORACLE)
@@ -370,10 +365,7 @@ def _run_study(
             interrupt_study(db, project, exp, report, type(exc).__name__)
         raise
     with connection(path, write=True) as db:
-        db.execute(
-            "UPDATE experiments SET report=?,status=? WHERE project=? AND id=?",
-            (canonical(report), status, project, exp),
-        )
+        save_progress(db, project, exp, report, status)
         audit(db, project, "study." + status, exp)
     return exp
 

@@ -30,14 +30,18 @@ def fixtures(workload):
     raise ValueError("Unknown fixture workload")
 
 
+def mentioned_entities(text, workload):
+    text = normalize("NFKC", text).upper()
+    module = fixtures(workload)
+    pattern = module.ROOM_MENTION if workload == "booking" else module.ORDER_ID
+    return pattern.findall(text)
+
+
 def case_entities(row, workload):
     """Keep both the fixture resource and recognizable input references in one partition."""
     entity = row["world"][ENTITY_FIELDS[workload]]
-    text = normalize("NFKC", row["input"])
-    module = fixtures(workload)
     if workload == "booking":
-        entity = module.room_key(entity)
+        entity = fixtures(workload).room_key(entity)
         if entity is None:
             raise ValueError("Invalid booking room identifier")
-        return {entity, *(value.upper() for value in module.ROOM_MENTION.findall(text))}
-    return {entity, *module.ORDER_ID.findall(text)}
+    return {entity, *mentioned_entities(entity, workload), *mentioned_entities(row["input"], workload)}

@@ -120,7 +120,7 @@ python -m playwright install chromium
 python -m pytest -q
 ```
 
-Linux browser tests require the Chromium system libraries. The functional suite uses temporary SQLite databases and local HTTP services. The OpenTelemetry exporter and Chromium exercise the ordinary ingestion and review paths. [Contribution guide](CONTRIBUTING.md)
+Linux browser tests require the Chromium system libraries. The functional suite uses temporary SQLite databases and local HTTP services. The OpenTelemetry exporter and Chromium exercise the ordinary ingestion and review paths. [Contribution guide](CONTRIBUTING.md) · [0.3 development audit](docs/audit-0.3.md)
 
 This release supports a single-host deployment and two executable workloads. Other agents can send traces, contribute evidence and export approved examples. Automatic experiments for an additional workload require a trusted local runner, typed policy, scorer and independent expectations. Production uplift, serving cost and multilingual detector accuracy still require measurement on deployment data. [Architecture and extension points](docs/architecture.md) · [Research](docs/research.md) · [Failure intelligence](docs/intelligence.md)
 

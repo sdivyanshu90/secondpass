@@ -180,6 +180,26 @@ class Credential(NamedTuple):
     scope: str
     actor: str | None
     name: str | None
+    key_digest: str
+
+
+def credential_for_digest(db, key_digest):
+    row = db.execute(
+        """SELECT project,scope,NULL,NULL FROM credentials WHERE digest=?
+           UNION ALL
+           SELECT project,'reviewer',id,name FROM reviewers
+           WHERE digest=? AND revoked_at IS NULL""",
+        (key_digest, key_digest),
+    ).fetchone()
+    return Credential(*row, key_digest) if row else None
+
+
+@contextmanager
+def credential_transaction(path, identity):
+    with connection(path, write=True) as db:
+        if credential_for_digest(db, identity.key_digest) != identity:
+            raise HTTPException(401, "Project credential expired")
+        yield db, identity.project, identity.actor
 
 
 class Consent(Record):
@@ -348,16 +368,8 @@ def create_app(path=None):
     bearer_key = Depends(HTTPBearer(auto_error=False))
 
     def lookup_credential(token):
-        key = digest(token)
         with connection(path) as db:
-            row = db.execute(
-                """SELECT project,scope,NULL,NULL FROM credentials WHERE digest=?
-                   UNION ALL
-                   SELECT project,'reviewer',id,name FROM reviewers
-                   WHERE digest=? AND revoked_at IS NULL""",
-                (key, key),
-            ).fetchone()
-            return Credential(*row) if row else None
+            return credential_for_digest(db, digest(token))
 
     app.add_middleware(Limits, authenticate=lookup_credential)
 
@@ -386,30 +398,19 @@ def create_app(path=None):
 
     review_project = Depends(reviewer)
 
-    def owner(identity=review_identity):
+    def require_owner(identity=review_identity):
         if identity.scope != "review":
             raise HTTPException(403, "Project owner credential required")
-        return identity.project
+        return identity
 
-    owner_project = Depends(owner)
+    owner_identity = Depends(require_owner)
 
-    def ingest_project(identity=authenticated):
-        if identity.scope == "reviewer":
+    def require_ingestion(identity=authenticated):
+        if identity.scope not in ("review", "ingest"):
             raise HTTPException(403, "Ingestion credential required")
-        return identity.project
+        return identity
 
-    ingestion_project = Depends(ingest_project)
-
-    @contextmanager
-    def review_transaction(identity):
-        project, actor = identity.project, identity.actor
-        with connection(path, write=True) as db:
-            if actor is not None and not db.execute(
-                "SELECT 1 FROM reviewers WHERE project=? AND id=? AND revoked_at IS NULL",
-                (project, actor),
-            ).fetchone():
-                raise HTTPException(401, "Review credential revoked")
-            yield db, project, actor
+    ingestion_identity = Depends(require_ingestion)
 
     @app.get("/healthz")
     def health():
@@ -418,25 +419,25 @@ def create_app(path=None):
         return {"status": "ok"}
 
     @app.post("/api/traces")
-    def ingest(data: Batch, p=ingestion_project):
+    def ingest(data: Batch, identity=ingestion_identity):
         if any(t.version == "otlp/1" for t in data.traces):
             raise ValueError("Reserved OTLP version")
-        with connection(path, write=True) as db:
+        with credential_transaction(path, identity) as (db, p, _):
             n = sum(save(db, p, t) for t in data.traces)
         return {"accepted": n, "duplicates": len(data.traces) - n}
 
-    def store_wire_batch(project, media, body):
+    def store_wire_batch(identity, media, body):
         if media == "application/x-protobuf":
             from .otlp_proto import decode
 
             data = decode(body)
         else:
             data = json.loads(body)
-        with connection(path, write=True) as db:
+        with credential_transaction(path, identity) as (db, project, _):
             otlp.ingest(db, project, data)
 
     @app.post("/v1/traces")
-    async def wire(request: Request, p=ingestion_project):
+    async def wire(request: Request, identity=ingestion_identity):
         media = request.headers.get("content-type", "").split(";")[0]
         if (
             media not in ("application/json", "application/x-protobuf")
@@ -445,7 +446,7 @@ def create_app(path=None):
             raise HTTPException(415, "Use uncompressed OTLP/HTTP JSON or protobuf")
         try:
             await asyncio.to_thread(
-                store_wire_batch, p, media, await request.body()
+                store_wire_batch, identity, media, await request.body()
             )
         except Conflict:
             raise
@@ -477,10 +478,10 @@ def create_app(path=None):
             return row
 
     @app.put("/api/project")
-    def settings(data: Settings, p=owner_project):
+    def settings(data: Settings, identity=owner_identity):
         if set(data.disabled) - RULES.keys():
             raise ValueError("Unknown detector")
-        with connection(path, write=True) as db:
+        with credential_transaction(path, identity) as (db, p, _):
             db.execute(
                 "UPDATE projects SET name=?,retention_days=?,redact_pii=?,settings=? WHERE id=?",
                 (
@@ -577,6 +578,14 @@ def create_app(path=None):
                     db, p, trace
                 ),
                 "training": dict(grant) if grant else None,
+                "annotations": [
+                    dict(annotation)
+                    for annotation in db.execute(
+                        """SELECT id,created,actor,reviewer,category,span,evidence FROM annotations
+                           WHERE project=? AND trace=? ORDER BY created DESC,rowid DESC LIMIT 25""",
+                        (p, trace_id),
+                    )
+                ],
                 "judgments": [
                     dict(j)
                     for j in db.execute(
@@ -595,8 +604,8 @@ def create_app(path=None):
             }
 
     @app.delete("/api/traces/{trace_id}")
-    def remove(trace_id: str, p=owner_project):
-        with connection(path, write=True) as db:
+    def remove(trace_id: str, identity=owner_identity):
+        with credential_transaction(path, identity) as (db, p, _):
             if not delete_traces(db, p, trace_id=trace_id):
                 raise KeyError("Trace")
             audit(db, p, "trace.deleted", "1")
@@ -621,8 +630,8 @@ def create_app(path=None):
             ]
 
     @app.post("/api/model-registry")
-    def register(data: ModelRegistration, p=owner_project):
-        with connection(path, write=True) as db:
+    def register(data: ModelRegistration, identity=owner_identity):
+        with credential_transaction(path, identity) as (db, p, _):
             fields = redact(data.model_dump())
             if db.execute(
                 "SELECT 1 FROM models WHERE project=? AND id=?", (p, fields["id"])
@@ -676,7 +685,7 @@ def create_app(path=None):
 
     @app.post("/api/issues/{issue}")
     def review(issue: str, data: Review, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             if not db.execute(
                 "UPDATE clusters SET status=? WHERE project=? AND id=? AND status!='merged'",
                 (data.status, p, issue),
@@ -687,14 +696,14 @@ def create_app(path=None):
 
     @app.post("/api/issues/{issue}/merge")
     def merge(issue: str, data: MergeRequest, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             return {
                 "id": merge_clusters(db, p, issue, data.target, redact(data.reason), actor=actor)
             }
 
     @app.post("/api/issues/{issue}/split")
     def split(issue: str, data: SplitRequest, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             return {
                 "id": split_cluster(db, p, issue, data.traces, redact(data.reason), actor=actor)
             }
@@ -714,14 +723,14 @@ def create_app(path=None):
 
     @app.post("/api/experiments")
     def experiment(data: ExperimentRequest, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             return {
                 "id": evaluation.launch(db, p, data.cluster, data.dataset, data.budget, actor=actor)
             }
 
     @app.post("/api/schedules")
     def add_schedule(data: ScheduleRequest, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             return {"id": schedule(db, p, **data.model_dump(), actor=actor)}
 
     @app.get("/api/schedules")
@@ -736,7 +745,7 @@ def create_app(path=None):
 
     @app.put("/api/schedules/{key}")
     def change_interval(key: str, data: ScheduleInterval, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             if not db.execute(
                 "UPDATE schedules SET interval_seconds=?, due=? WHERE project=? AND id=?",
                 (data.interval_seconds, now() + data.interval_seconds, p, key),
@@ -747,7 +756,7 @@ def create_app(path=None):
 
     @app.delete("/api/schedules/{key}")
     def cancel_schedule(key: str, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             if not db.execute(
                 "DELETE FROM schedules WHERE project=? AND id=?", (p, key)
             ).rowcount:
@@ -795,24 +804,24 @@ def create_app(path=None):
 
     @app.post("/api/experiments/{key}")
     def decide(key: str, data: Decision, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             return {"status": evaluation.decide(db, p, key, data.action, actor=actor)}
 
     @app.post("/api/traces/{key}/training")
     def consent(key: str, data: Consent, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             training_row(db, p, key, data.correction, data.license, actor=actor)
         return {"eligible": True}
 
     @app.delete("/api/traces/{key}/training")
     def withdraw_consent(key: str, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             revoke_training(db, p, key, actor=actor)
         return {"eligible": False}
 
     @app.post("/api/traces/{key}/annotations")
     def human_review(key: str, data: Annotation, identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             reviewer = identity.name if actor is not None else data.reviewer
             return {
                 "cluster": annotate(
@@ -834,7 +843,7 @@ def create_app(path=None):
 
     @app.get("/api/training/export")
     def export(identity=review_identity):
-        with review_transaction(identity) as (db, p, actor):
+        with credential_transaction(path, identity) as (db, p, actor):
             rows = export_training(db, p)
             audit(db, p, "training.export", str(len(rows)), actor=actor)
         return Response(

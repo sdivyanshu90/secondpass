@@ -17,7 +17,7 @@ from secondpass.evaluation import decide, launch, snapshot
 from secondpass.providers import judge
 from secondpass.store import export_training, training_row
 from secondpass.study import live_metrics, run_study
-from secondpass.support import EVALUATOR_VERSION, REPLIES, cases
+from secondpass.support import EVALUATOR_VERSION, REPLIES, RUNNER_VERSION, cases
 from secondpass.training import main as training_cli
 from secondpass.training import prepare, train
 
@@ -105,6 +105,39 @@ def study_args(workspace, server):
     }
 
 
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [("evaluator", "older fixture scorer"), ("fixture_runner", "different fixture runner")],
+)
+def test_pending_live_study_requires_recorded_fixture_versions(
+    workspace, scripted_server, field, message
+):
+    args = study_args(workspace, scripted_server)
+    project = args["project"]
+    experiment = run_study(**args)
+    with connection(workspace.path, write=True) as db:
+        row = db.execute(
+            "SELECT status,report FROM experiments WHERE project=? AND id=?",
+            (project, experiment),
+        ).fetchone()
+        assert row["status"] == "pending"
+        report = json.loads(row["report"])
+        if field == "fixture_runner":
+            del report[field]  # Historical live reports only identify the served model.
+        else:
+            report[field] = "earlier-scorer"
+        db.execute(
+            "UPDATE experiments SET report=? WHERE project=? AND id=?",
+            (canonical(report), project, experiment),
+        )
+        with pytest.raises(ValueError, match=message):
+            decide(db, project, experiment, "approve")
+        assert db.execute(
+            "SELECT max(version) FROM artifacts WHERE project=?", (project,)
+        ).fetchone()[0] == 1
+        assert decide(db, project, experiment, "reject") == "rejected"
+
+
 def test_scripted_http_model_study_registry_quality_gates_and_review(
     service, scripted_server
 ):
@@ -181,6 +214,7 @@ def test_scripted_http_model_study_registry_quality_gates_and_review(
     assert report["final"]["oracle"] == "shared-development-scorer"
     assert report["final"]["independent_oracle"] is False
     assert report["evaluator"] == EVALUATOR_VERSION
+    assert report["fixture_runner"] == RUNNER_VERSION
     assert report["training_cases"] == []
     assert report["models"]["candidate"]["parameters"] == 30000
     assert report["models"]["baseline"] == {"id": "local-baseline", "registered": False}
@@ -588,3 +622,54 @@ def test_optional_one_step_local_cpu_lora(tmp_path, monkeypatch, workspace):
     with pytest.raises(ValueError, match="512-token limit"):
         train(rows, plan, tmp_path / "oversize")
     assert not (tmp_path / "oversize").exists()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_live_study_preserves_concurrent_trace_erasure(workspace, monkeypatch, interrupted):
+    from secondpass.store import delete_traces
+
+    project = workspace.keys["project"]
+    remaining = None
+
+    def completion(endpoint, model, messages, **kwargs):
+        nonlocal remaining
+        with connection(workspace.path, write=True) as db:
+            row = db.execute(
+                "SELECT report FROM experiments WHERE project=?", (project,)
+            ).fetchone()
+            evidence = json.loads(row["report"])["evidence"]
+            if remaining is None:
+                erased = evidence[0]["trace"]
+                remaining = [item for item in evidence if item["trace"] != erased]
+                assert remaining
+                assert delete_traces(db, project, trace_id=erased) == 1
+            else:
+                # The previous request returned after deletion. Its subsequent checkpoint
+                # must retain exactly the source findings still owned by the project.
+                assert evidence == remaining
+        if interrupted:
+            raise RuntimeError("Provider stopped")
+        return scripted_reply({"model": model, "messages": messages}), {}
+
+    monkeypatch.setattr("secondpass.providers._completion", completion)
+    args = {
+        "path": workspace.path,
+        "project": project,
+        "cluster": reviewed_cluster(workspace),
+        "dataset": workspace.dataset,
+        "model": "local-baseline",
+        "endpoint": "http://127.0.0.1/v1",
+        "token": None,
+        "budget": 24,
+    }
+    if interrupted:
+        with pytest.raises(RuntimeError, match="Provider stopped"):
+            run_study(**args)
+    else:
+        run_study(**args)
+    with connection(workspace.path) as db:
+        row = db.execute(
+            "SELECT report,status FROM experiments WHERE project=?", (project,)
+        ).fetchone()
+        assert json.loads(row["report"])["evidence"] == remaining
+        assert row["status"] == ("interrupted" if interrupted else "pending")

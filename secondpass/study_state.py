@@ -35,13 +35,21 @@ def study_lock(workspace, experiment):
                 logging.getLogger(__name__).warning("Could not remove a study lock file")
 
 
+def save_progress(db, project, experiment, report, status=None):
+    # Trace erasure may have removed evidence while the provider call was in flight.
+    db.execute(
+        """UPDATE experiments
+           SET report=json_set(?, '$.evidence', json_extract(report, '$.evidence')),
+               status=coalesce(?,status)
+           WHERE project=? AND id=?""",
+        (canonical(report), status, project, experiment),
+    )
+
+
 def interrupt_study(db, project, experiment, report, reason):
     report["interruption"] = reason
     report.setdefault("history", []).append({"status": "interrupted", "at": now()})
-    db.execute(
-        "UPDATE experiments SET report=?,status='interrupted' WHERE project=? AND id=?",
-        (canonical(report), project, experiment),
-    )
+    save_progress(db, project, experiment, report, "interrupted")
     audit(db, project, "study.interrupted", experiment)
 
 

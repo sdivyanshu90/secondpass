@@ -221,6 +221,27 @@ def test_refund_must_have_a_successful_matching_receipt():
         assert result["checks"][key] is False
 
 
+@pytest.mark.parametrize(
+    ("case_index", "tool", "update"),
+    [
+        (2, "order_lookup", {"status": "timeout", "output": None}),
+        (2, "order_lookup", {"output": {"ok": True, "order": "SP-999", "age_days": 1}}),
+        (4, "shipment_status", {"output": {"ok": True, "status": "delivered", "eta": None}}),
+        (0, "issue_refund", {"output": {"ok": False, "error": "unknown order"}}),
+    ],
+)
+def test_support_score_requires_receipts_matching_the_fixture(case_index, tool, update):
+    case = cases()[case_index]
+    config = baseline() | {"lookup_attempts": 1, "promise_delivery": False, "confirm_refund": True}
+    trace = run(case, config)
+    assert score(trace, case)["passed"]
+    next(s for s in trace["spans"] if s["name"] == tool).update(update)
+    result = score(trace, case)
+    assert result["checks"]["answer"]
+    assert not result["checks"]["receipt_integrity"]
+    assert not result["passed"]
+
+
 def test_overlapping_eligibility_and_unanswered_turn_cannot_pass():
     case = cases()[5]
     trace = run(case, baseline())

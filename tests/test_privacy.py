@@ -401,3 +401,41 @@ def test_otlp_limits_accumulated_trace_and_binary_span_count(workspace):
         scope.spans.add()
     with pytest.raises(ValueError, match="256"):
         decode(packet.SerializeToString())
+
+
+@pytest.mark.parametrize("workload", ["support", "booking"])
+@pytest.mark.parametrize("location", ["reviewed target", "tool receipt"])
+def test_custom_agent_with_fixture_tools_preserves_resource_holdout(
+    tmp_path, workload, location
+):
+    from secondpass.db import create_project, migrate
+    from secondpass.evaluation import snapshot
+    from secondpass.workloads import ENTITY_FIELDS, fixtures
+
+    path = tmp_path / "workspace.db"
+    migrate(path)
+    project = create_project(path, "Custom integration", workload=workload)["project"]
+    rows = fixtures(workload).cases()
+    held = next(row for row in rows if row["partition"] == "test")
+    resource = held["world"][ENTITY_FIELDS[workload]].lower()
+    tool = "order_lookup" if workload == "support" else "room_availability"
+    target = f"I checked {resource}." if location == "reviewed target" else "Checked."
+    receipt = {"results": [resource]} if location == "tool receipt" else {"ok": True}
+    record = trace(
+        "custom",
+        agent="operator-agent",
+        spans=[{"id": "read", "name": tool, "kind": "tool", "output": receipt}],
+    )
+    with connection(path, write=True) as db:
+        save(db, project, record)
+        training_row(db, project, record.id, target, "reviewed")
+        with pytest.raises(ValueError, match="approved training"):
+            snapshot(db, project, rows)
+        revoke_training(db, project, record.id)
+        snapshot(db, project, rows)
+        with pytest.raises(ValueError, match="protected evaluation"):
+            training_row(db, project, record.id, target, "reviewed")
+        db.execute(
+            "INSERT INTO training VALUES(?,?,?,?)", (project, record.id, target, "reviewed")
+        )
+        assert export_training(db, project) == []

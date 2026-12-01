@@ -1,13 +1,14 @@
 """Build the complete source release and its SHA-256 checksum."""
 
 import argparse
+import ast
 import gzip
 import hashlib
 import io
+import re
 import tarfile
 import tempfile
 from pathlib import Path
-from runpy import run_path
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,7 +83,23 @@ def add_bytes(archive, name, data):
 
 
 def build(output_dir):
-    version = run_path(str(ROOT / "secondpass" / "__init__.py"))["__version__"]
+    inputs = dict(release_files())
+    assignments = [
+        statement.value
+        for statement in ast.parse(inputs["secondpass/__init__.py"]).body
+        if isinstance(statement, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "__version__"
+            for target in statement.targets
+        )
+    ]
+    version = None
+    if len(assignments) == 1 and isinstance(assignments[0], ast.Constant):
+        version = assignments[0].value
+    if not isinstance(version, str) or not re.fullmatch(
+        r"[0-9][\w.!+-]*", version, re.ASCII
+    ):
+        raise ValueError("Expected a literal package version for the release filename")
     prefix = f"secondpass-{version}"
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary:
@@ -91,7 +108,7 @@ def build(output_dir):
         with bundle.open("wb") as target:
             with gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as gz:
                 with tarfile.open(mode="w|", fileobj=gz) as archive:
-                    for name, data in release_files():
+                    for name, data in inputs.items():
                         add_bytes(archive, f"{prefix}/{name}", data)
                         checksums.append(
                             f"{hashlib.sha256(data).hexdigest()}  {name}\n"

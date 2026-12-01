@@ -256,6 +256,7 @@ def compare(base, trial, *, require_improvement=True, require_baseline_success=T
         "refund_effect",
         "refund_authorized",
         "refund_claim_supported",
+        "receipt_integrity",
         "delivery_claim_supported",
         "tool_arguments",
     }
@@ -634,13 +635,16 @@ def decide(db, project, experiment, action, *, actor=None):
     workload = project_workload(db, project)
     if action in ("final", "approve") and report.get("workload", "support") != workload:
         raise ValueError("Experiment workload does not match the project workload")
-    if action in ("final", "approve") and report["mode"] == "simulated fixture replay":
+    if action in ("final", "approve"):
         module = fixtures(workload)
         if report.get("evaluator") != module.EVALUATOR_VERSION:
             raise ValueError(
                 "This experiment used an older fixture scorer. Start a new experiment."
             )
-        if report.get("runner") != module.RUNNER_VERSION:
+        runner_field = (
+            "fixture_runner" if report["mode"] == "live-model fixture replay" else "runner"
+        )
+        if report.get(runner_field) != module.RUNNER_VERSION:
             raise ValueError(
                 "This experiment used a different fixture runner. Start a new experiment."
             )

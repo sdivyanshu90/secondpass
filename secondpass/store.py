@@ -1,15 +1,14 @@
 """Project-scoped persistence and derived evidence."""
 
 import json
-from unicodedata import normalize
 
 from .clusters import issue_detail, issue_list, record_finding
 from .db import audit, canonical, now
 from .evaluation import fingerprint
-from .intelligence import RULES, cluster_key, detect
+from .booking import TOOLS as BOOKING_TOOLS
+from .intelligence import ORDER_TOOLS, RULES, cluster_key, detect
 from .schema import private_id, redact
-from .support import ORDER_ID
-from .workloads import AGENTS, ENTITY_FIELDS, case_entities, case_workload, fixtures
+from .workloads import AGENTS, ENTITY_FIELDS, case_entities, case_workload, mentioned_entities
 
 __all__ = (
     "Conflict",
@@ -106,7 +105,7 @@ def save(db, project, trace, *, update=False):
         )
     findings = detect(t, json.loads(options[1]))
     for row in db.execute(
-        "SELECT * FROM annotations WHERE project=? AND trace=? ORDER BY created,id",
+        "SELECT * FROM annotations WHERE project=? AND trace=? ORDER BY created,rowid",
         (project, t["id"]),
     ):
         findings.append(annotation_finding(t, row))
@@ -218,25 +217,19 @@ def training_overlaps(trace, protected_identities, protected_inputs, *, target="
         for q in questions
     ):
         return True
-    if trace["agent"] == AGENTS["booking"]:
-        booking = fixtures("booking")
-        return any(
-            ("booking-room", booking.room_key(match.group())) in protected_identities
-            for text in _text_fields([trace, target])
-            for match in booking.ROOM_MENTION.finditer(normalize("NFKC", text))
-        )
-    if trace["agent"] != AGENTS["support"]:
-        return False
-    orders = {order for question in questions for order in ORDER_ID.findall(question)}
-    for span in trace["spans"]:
-        args = span.get("input")
-        if (
-            span["kind"] == "tool"
-            and isinstance(args, dict)
-            and isinstance(args.get("order"), str)
-        ):
-            orders.add(args["order"])
-    return any(("support-order", order) in protected_identities for order in orders)
+    tools = {span["name"] for span in trace["spans"] if span["kind"] == "tool"}
+    for workload, known_tools in (("support", ORDER_TOOLS), ("booking", BOOKING_TOOLS)):
+        if trace["agent"] != AGENTS[workload] and tools.isdisjoint(known_tools):
+            continue
+        field = ENTITY_FIELDS[workload]
+        identity = f"{workload}-{field}"
+        for text in _text_fields([trace, target]):
+            if (identity, text) in protected_identities or any(
+                (identity, entity) in protected_identities
+                for entity in mentioned_entities(text, workload)
+            ):
+                return True
+    return False
 
 
 def _project_protected_examples(db, project):
@@ -369,6 +362,7 @@ def annotation_finding(t, row):
         "confidence": None,
         "method": "human-annotation",
         "evaluator": "reviewer/" + row["reviewer"],
+        "actor": row["actor"],
         "timestamp": row["created"],
         "review": "reviewed",
     }
@@ -394,12 +388,14 @@ def annotate(db, project, trace_id, category, evidence, span, reviewer, *, actor
         "category": category,
         "span": span,
         "reviewer": redact(reviewer),
+        "actor": actor,
         "evidence": redact(evidence),
         "created": now(),
     }
     f = annotation_finding(t, annotation)
     db.execute(
-        "INSERT INTO annotations VALUES(?,?,?,?,?,?,?,?)",
+        """INSERT INTO annotations(project,trace,id,category,evidence,span,reviewer,created,actor)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
         (
             project,
             trace_id,
@@ -409,6 +405,7 @@ def annotate(db, project, trace_id, category, evidence, span, reviewer, *, actor
             span,
             annotation["reviewer"],
             annotation["created"],
+            actor,
         ),
     )
     cluster = record_finding(db, project, t, f)

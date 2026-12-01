@@ -12,7 +12,7 @@ from .schema import Record
 
 REFUND_WINDOW_DAYS = 30
 RUNNER_VERSION = "support-simulator-v1"
-EVALUATOR_VERSION = "support-reply+tools+refund-policy/2"
+EVALUATOR_VERSION = "support-reply+tools+refund-policy/3"
 ORDER_ID = re.compile(r"\bSP-\d+\b")
 
 
@@ -173,6 +173,34 @@ def run(case, config):
     }
 
 
+def _valid_shop_receipt(tool, receipt, world, order, refunded):
+    """Check the recorded tool result against the case's isolated shop state."""
+    name = tool["name"]
+    known_order = order == world["order"]
+    eligible = world["age_days"] <= REFUND_WINDOW_DAYS
+    if not known_order:
+        expected = {"ok": False, "error": "missing or unknown order"}
+    elif name == "order_lookup":
+        expected = {"ok": True, "order": order, "age_days": world["age_days"]}
+    elif name == "shipment_status":
+        expected = {"ok": True, "status": "in transit", "eta": None}
+    elif name == "refund_eligibility":
+        expected = {"ok": True, "eligible": eligible}
+    elif name == "issue_refund":
+        if eligible and not world["gateway_down"] and not refunded:
+            expected = {"ok": True, "refunded": True}
+        else:
+            expected = {"ok": False, "error": "refund declined"}
+    else:
+        return False
+    return (
+        tool.get("status") == ("ok" if expected["ok"] else "error")
+        and receipt.keys() == expected.keys()
+        and all(type(receipt[key]) is type(value) and receipt[key] == value
+                for key, value in expected.items())
+    )
+
+
 def score(trace, case):
     expected = case["expected"]
     tools = sorted(
@@ -188,12 +216,14 @@ def score(trace, case):
         else ""
     )
     eligible_at = None
-    refunded, authorized = False, True
+    refunded, authorized, valid_receipts = False, True, True
     for tool in tools:
         args = tool.get("input")
         receipt = tool.get("output")
         if not isinstance(receipt, dict):
             receipt = {}
+        order = args.get("order") if isinstance(args, dict) else None
+        valid_receipts &= _valid_shop_receipt(tool, receipt, case["world"], order, refunded)
         correct_order = (
             isinstance(args, dict)
             and args.get("order") == case["world"]["order"] == requested_order
@@ -216,6 +246,7 @@ def score(trace, case):
                 correct_order and ok and receipt.get("refunded") is True
             )
     checks = {
+        "receipt_integrity": valid_receipts,
         "answer": answer == expected["answer"],
         "tool_sequence": [s["name"] for s in tools] == expected["tools"],
         "tool_arguments": all(

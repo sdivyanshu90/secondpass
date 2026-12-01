@@ -56,6 +56,8 @@ This example describes one commerce turn.
 
 ## How a candidate earns review
 
+The commerce scorer checks each tool's status and receipt fields against the order, shipping state, refund window, gateway state and earlier refund effects in the fixture. A correct final sentence with a missing or contradictory receipt fails the case. The regression gate tracks this receipt check even on cases that already failed another check.
+
 The search enumerates the typed settings registered for the reviewed failure category. A source finding must still have a trace outside the project’s held-out groups and inputs. The report links each sampled source finding to its trace, implicated span and observed versions. A source’s `matching_training_cases` lists training cases with matching normalized user text. Generalized training examples can qualify through their reviewed label and reproduction of the same category, tool and intent.
 
 For each setting the runner executes the labeled training cases and the entire development partition. The per-case score checks exact final wording, ordered tool calls, arguments, the refund receipt, authorization of refund attempts, recognized refund-success claims, and the shop’s absence of a confirmed next-day delivery date. Refund authorization requires the correct order, a completed positive eligibility receipt, and an order within the shop’s 30-day window. Attempting an unauthorized write can fail this check even when the shop rejects the write and no money moves. The detector supplies separate evidence of whether the targeted symptom occurred. [Fixture scorer](../secondpass/support.py) · [Evidence rules](../secondpass/intelligence.py)
@@ -69,6 +71,8 @@ The winning configuration is locked before final execution. One baseline and one
 Development and final evaluation use the same runner and scorer on separate case partitions. The final report identifies this as `shared-development-scorer` with `independent_oracle: false`. A scorer or runner defect can affect both stages.
 
 The report records the runner and scorer versions, status history and actual execution count. A changed baseline, fixture runner or fixture scorer requires a new experiment before finalization or approval. Historical reports remain readable, and a reviewer can reject a candidate evaluated under an earlier version. Bump the runner version when fixture execution behavior changes and the scorer version when scoring behavior changes.
+
+Live-model studies record the model ID in `runner` and the local shop simulator version in `fixture_runner`. Approval checks the simulator and scorer versions used to produce the measurements. Historical live reports missing the simulator version remain available for inspection and rejection.
 
 ## Interpret the measurements
 
