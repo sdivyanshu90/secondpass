@@ -126,6 +126,8 @@ This release supports a single-host deployment and two executable workloads. Oth
 
 ## Benchmarks
 
+**Same Symptom, Different Fix** measures whether an improvement system can select a repair, request missing transaction evidence, or leave a healthy agent unchanged. Run `python scripts/benchmark_matched.py` to measure the native Second Pass adapter on refunds, room bookings and warehouse reservations. An external pack or participant can use the same protocol without changing the workbench. [Measured results and adapter contract](docs/matched-benchmark.md)
+
 The service benchmark measures acknowledged HTTP ingestion and checks the persisted SQLite records. The two quality benchmarks report paired task successes, remaining failures and policy regressions. The booking benchmark also scores a separately authored policy challenge. [Service benchmark](docs/benchmark.md) · [Commerce benchmark](docs/quality-benchmark.md) · [Room-booking benchmark](docs/booking-benchmark.md)
 
 Apache License 2.0. [License](LICENSE)

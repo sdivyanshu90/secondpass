@@ -84,9 +84,10 @@ REPLIES = {
 }
 
 
-def run(case, config):
+def run(case, config, *, shop=None):
     policy = validate_policy(config)
-    shop = Shop(case["world"])
+    if shop is None:
+        shop = Shop(case["world"])
     question = case["input"]
     match = ORDER_ID.search(question)
     order = match.group() if match else None

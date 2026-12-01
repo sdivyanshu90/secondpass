@@ -155,9 +155,10 @@ class Calendar:
         return {"ok": False, "room": room, "attendees": attendees, "booked": False, "reason": reason}
 
 
-def run(case, config):
+def run(case, config, *, calendar=None):
     policy = validate_policy(config)
-    calendar = Calendar(case["world"])
+    if calendar is None:
+        calendar = Calendar(case["world"])
     question, intent = case["input"], case["intent"]
     if intent not in ("reserve", "availability"):
         raise ValueError("Unsupported booking intent")
